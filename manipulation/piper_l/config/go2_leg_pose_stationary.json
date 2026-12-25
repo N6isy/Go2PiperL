@@ -1,0 +1,41 @@
+{
+  "kind": "GO2_LEG_JOINTS_READ_ONLY",
+  "source": "operator-provided recorded /lowstate JSON and encoder stability validation 2026-11-19",
+  "topic": "/lowstate",
+  "stable": true,
+  "diagnostic_only_no_motion_authorization": true,
+  "joint_order": [
+    "FR_hip_joint",
+    "FR_thigh_joint",
+    "FR_calf_joint",
+    "FL_hip_joint",
+    "FL_thigh_joint",
+    "FL_calf_joint",
+    "RR_hip_joint",
+    "RR_thigh_joint",
+    "RR_calf_joint",
+    "RL_hip_joint",
+    "RL_thigh_joint",
+    "RL_calf_joint"
+  ],
+  "q_rad": [
+    -0.053840845823287964,
+    1.2571375370025635,
+    -2.803560256958008,
+    0.05744391679763794,
+    1.2535645961761475,
+    -2.803149700164795,
+    -0.3760897219181061,
+    1.2699393033981323,
+    -2.803086280822754,
+    0.3624042570590973,
+    1.2747836112976074,
+    -2.799405574798584
+  ],
+  "max_q_drift_rad": 9.083747863769531e-05,
+  "max_reported_dq_rad_s": 0.14726990461349487,
+  "speed_peak_warning": true,
+  "sample_count": 1355,
+  "sample_span_s": 3.4793847459950484,
+  "captured_at_unix_s": 1795084791.6437795
+}

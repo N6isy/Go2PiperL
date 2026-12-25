@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "manufacturer": "AgileX Robotics",
+  "arm_type": "piper_l",
+  "effector_type": "agx_gripper",
+  "camera": "existing_D435i",
+  "namespace": "piper_l",
+  "allow_hardware_execution": false,
+  "calibration": {
+    "go2_from_arm": null,
+    "flange_from_tcp": null,
+    "flange_from_camera_optical": null,
+    "camera_intrinsics_verified": false,
+    "gravity_and_ground_verified": false,
+    "go2_and_camera_collision_scene_verified": false,
+    "carry_joints_rad": null,
+    "stowed_joints_rad": null,
+    "observe_joints_rad": null,
+    "gripper_gap_and_force_verified": false,
+    "joint_sign_zero_and_firmware_verified": false,
+    "feedback_source_freshness_verified": false,
+    "power_payload_mount_verified": false
+  },
+  "task_defaults_provisional": {
+    "pregrasp_m": 0.08,
+    "insertion_m": 0.012,
+    "lift_m": 0.10,
+    "max_opening_m": 0.10,
+    "feedback_max_age_s": 0.5,
+    "feedback_max_source_age_s": 0.5,
+    "max_cartesian_step_m": 0.005,
+    "velocity_scaling": 0.1,
+    "acceleration_scaling": 0.1
+  },
+  "official_interfaces": {
+    "joint_feedback": "/piper_l/feedback/joint_states",
+    "arm_status": "/piper_l/feedback/arm_status",
+    "tcp_feedback": "/piper_l/feedback/tcp_pose",
+    "gripper_status": "/piper_l/feedback/gripper_status",
+    "trajectory_action": "/piper_l/arm_controller/follow_joint_trajectory",
+    "emergency_stop": "/piper_l/emergency_stop",
+    "move_group_action": "/piper_l/move_action"
+  }
+}

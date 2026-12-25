@@ -1,0 +1,23 @@
+{
+  "simulation_only": true,
+  "mount_is_measured": false,
+  "description": "Provisional PiPER-L mounting; NOT the D1 calibration or approved Go2 payload",
+  "go2_base_z_m": 0.166287,
+  "go2_from_arm_xyz_m": [0.03, 0.0, 0.105],
+  "tcp_flange_z_m": 0.1425,
+  "timestep_s": 0.002,
+  "arm_speed_rad_s": 0.45,
+  "arm_kp": 220.0,
+  "arm_kv": 30.0,
+  "arm_force_limit_nm": 50.0,
+  "initial_arm_rad": [0.2617993878, 1.0471975512, -1.3962634016, 0.3490658504, 0.5235987756, -0.2617993878],
+  "object_poses_xy_m": {
+    "yellow_cube": [0.30, -0.30],
+    "bowl": [0.06, -0.36],
+    "zucchini": [0.46, 0.12]
+  },
+  "basket_xy_m": [0.20, 0.36],
+  "finger_friction_provisional": 1.5,
+  "camera_mount_is_measured": false,
+  "flange_from_camera_xyz_m": [0.065, 0.0, 0.035]
+}

@@ -1,0 +1,1128 @@
+{
+  "kind": "PIPER_L_GO2_STATIONARY_INSTALLATION",
+  "base_mode": 7,
+  "scope": "attended stationary Go2 PiPER, 28-part collision model; physical dimensions operator-reported",
+  "body_reference": "vendor/go2_body_reference.json",
+  "mount_input": "config/go2_mount_input.json",
+  "base_obstacles": [
+    {
+      "name": "go2_official_torso",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          -0.0699617694
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.3862,
+        0.1035,
+        0.124
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_official_head_upper",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.285
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          -0.0599617694
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.11,
+        0.11,
+        0.1
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_official_head_lower",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.293
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          -0.1299617694
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.104,
+        0.104,
+        0.104
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_hip",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.1934
+        ],
+        [
+          0.0,
+          0.053814837,
+          -0.9985509318,
+          -0.1263840745
+        ],
+        [
+          0.0,
+          0.9985509318,
+          0.053814837,
+          -0.0656565824
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.102,
+        0.102,
+        0.05
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_thigh",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.9512110526,
+          0.0,
+          0.3085409751,
+          0.0920960229
+        ],
+        [
+          -0.0166040823,
+          0.9985509318,
+          -0.0511892677,
+          -0.1436299487
+        ],
+        [
+          -0.3080938782,
+          -0.053814837,
+          -0.9498326829,
+          -0.0976344505
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.223,
+        0.0345,
+        0.044
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_calf",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.1747249294,
+          0.0,
+          -0.9846172856,
+          0.0510179364
+        ],
+        [
+          0.0529870187,
+          0.9985509318,
+          -0.0094027936,
+          -0.1449389869
+        ],
+        [
+          0.9831905079,
+          -0.053814837,
+          -0.174471741,
+          -0.1219240578
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.036,
+        0.036,
+        0.13
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_calflower",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0743050604,
+          0.0,
+          -0.9972355579,
+          0.1392355105
+        ],
+        [
+          0.053666069,
+          0.9985509318,
+          0.0039987147,
+          -0.1445164132
+        ],
+        [
+          0.9957904956,
+          -0.053814837,
+          0.0741973873,
+          -0.1140830717
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.032,
+        0.032,
+        0.075
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_calflower1",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.526410825,
+          0.0,
+          -0.8502303472,
+          0.1783818822
+        ],
+        [
+          0.0457550075,
+          0.9985509318,
+          0.0283287127,
+          -0.1452130224
+        ],
+        [
+          0.8489983054,
+          -0.053814837,
+          0.5256480198,
+          -0.1270088721
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.041,
+        0.041,
+        0.04
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FR_foot",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0243711936,
+          0.0,
+          -0.9997029783,
+          0.2036800378
+        ],
+        [
+          0.0537988528,
+          0.9985509318,
+          0.0013115318,
+          -0.1457852375
+        ],
+        [
+          0.9982543405,
+          -0.053814837,
+          0.0243358781,
+          -0.1376264993
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.054,
+        0.054,
+        0.054
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_hip",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.1934
+        ],
+        [
+          0.0,
+          -0.0574123297,
+          -0.9983505519,
+          0.1263680441
+        ],
+        [
+          0.0,
+          0.9983505519,
+          -0.0574123297,
+          -0.065368783
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.102,
+        0.102,
+        0.05
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_thigh",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.9501025848,
+          0.0,
+          0.3119376193,
+          0.0922140747
+        ],
+        [
+          0.0179090655,
+          0.9983505519,
+          0.0545476029,
+          0.1437497932
+        ],
+        [
+          -0.3114230944,
+          0.0574123297,
+          -0.9485354399,
+          -0.0976454515
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.223,
+        0.0345,
+        0.044
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_calf",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.1876693308,
+          0.0,
+          -0.9822322649,
+          0.0511843295
+        ],
+        [
+          -0.0563922427,
+          0.9983505519,
+          0.0107745335,
+          0.145270975
+        ],
+        [
+          0.9806121237,
+          0.0574123297,
+          -0.18735978,
+          -0.1240974821
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.034,
+        0.034,
+        0.13
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_calflower",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0711510523,
+          0.0,
+          -0.9974655522,
+          0.1394190495
+        ],
+        [
+          -0.0572668212,
+          0.9983505519,
+          -0.0040849477,
+          0.1446893391
+        ],
+        [
+          0.9958202845,
+          0.0574123297,
+          0.0710336923,
+          -0.1139833395
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.032,
+        0.032,
+        0.075
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_calflower1",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.5237194424,
+          0.0,
+          -0.8518908062,
+          0.1786061611
+        ],
+        [
+          -0.0489090359,
+          0.9983505519,
+          -0.0300679533,
+          0.1454254052
+        ],
+        [
+          0.8504856565,
+          0.0574123297,
+          0.5228555944,
+          -0.12678289
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.041,
+        0.041,
+        0.04
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_FL_foot",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0212096323,
+          0.0,
+          -0.9997750504,
+          0.2039378159
+        ],
+        [
+          -0.0573994149,
+          0.9983505519,
+          -0.0012176944,
+          0.1460312764
+        ],
+        [
+          0.9981259733,
+          0.0574123297,
+          0.0211746481,
+          -0.137318463
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.054,
+        0.054,
+        0.054
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_hip",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          -0.1934
+        ],
+        [
+          0.0,
+          0.367286306,
+          -0.9301079343,
+          -0.1209086347
+        ],
+        [
+          0.0,
+          0.9301079343,
+          0.367286306,
+          -0.0405788649
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.102,
+        0.102,
+        0.05
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_thigh",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.9550828706,
+          0.0,
+          0.2963388438,
+          -0.2951163257
+        ],
+        [
+          -0.1088411992,
+          0.9301079343,
+          -0.3507888594,
+          -0.1469168954
+        ],
+        [
+          -0.2756271098,
+          -0.367286306,
+          -0.8883301558,
+          -0.0642402144
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.223,
+        0.0345,
+        0.044
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_calf",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.1616383908,
+          0.0,
+          -0.9868500548,
+          -0.3364987661
+        ],
+        [
+          0.3624565112,
+          0.9301079343,
+          -0.0593675674,
+          -0.1556677123
+        ],
+        [
+          0.9178770659,
+          -0.367286306,
+          -0.1503411497,
+          -0.0864005946
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.036,
+        0.036,
+        0.13
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_calflower",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0875371661,
+          0.0,
+          -0.9961612543,
+          -0.248184723
+        ],
+        [
+          0.3658763872,
+          0.9301079343,
+          0.0321512024,
+          -0.1532140365
+        ],
+        [
+          0.9265374865,
+          -0.367286306,
+          0.0814190128,
+          -0.0801869589
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.032,
+        0.032,
+        0.075
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_calflower1",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.5376515446,
+          0.0,
+          -0.8431671344,
+          -0.2092136445
+        ],
+        [
+          0.3096837421,
+          0.9301079343,
+          0.1974720497,
+          -0.1581588485
+        ],
+        [
+          0.7842364417,
+          -0.367286306,
+          0.5000739675,
+          -0.0927090943
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.041,
+        0.041,
+        0.04
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RR_foot",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0376404555,
+          0.0,
+          -0.999291347,
+          -0.1840588754
+        ],
+        [
+          0.3670260274,
+          0.9301079343,
+          0.0138248239,
+          -0.1621872227
+        ],
+        [
+          0.9294488105,
+          -0.367286306,
+          0.0350096863,
+          -0.1029104624
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.054,
+        0.054,
+        0.054
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_hip",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          -0.1934
+        ],
+        [
+          0.0,
+          -0.3545233495,
+          -0.9350471617,
+          0.1213037729
+        ],
+        [
+          0.0,
+          0.9350471617,
+          -0.3545233495,
+          -0.0415999014
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.102,
+        0.102,
+        0.05
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_thigh",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.956507215,
+          0.0,
+          0.2917086692,
+          -0.2952680184
+        ],
+        [
+          0.1034175345,
+          0.9350471617,
+          0.3391041417,
+          0.1468109714
+        ],
+        [
+          -0.2727613632,
+          0.3545233495,
+          -0.8943793565,
+          -0.0651538747
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.223,
+        0.0345,
+        0.044
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_calf",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          -0.1532197086,
+          0.0,
+          -0.9881921478,
+          -0.336738408
+        ],
+        [
+          -0.3503371902,
+          0.9350471617,
+          0.0543199643,
+          0.1552653284
+        ],
+        [
+          0.924006263,
+          0.3545233495,
+          -0.1432676537,
+          -0.0874520465
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.034,
+        0.034,
+        0.13
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_calflower",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0960261709,
+          0.0,
+          -0.9953788095,
+          -0.2483706229
+        ],
+        [
+          -0.3528850296,
+          0.9350471617,
+          -0.0340435198,
+          0.153163912
+        ],
+        [
+          0.9307261307,
+          0.3545233495,
+          0.0897889986,
+          -0.0819096093
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.032,
+        0.032,
+        0.075
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_calflower1",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.5448199321,
+          0.0,
+          -0.8385530643,
+          -0.2095157323
+        ],
+        [
+          -0.2972866411,
+          0.9350471617,
+          -0.1931513872,
+          0.1580545031
+        ],
+        [
+          0.7840866627,
+          0.3545233495,
+          0.5094323311,
+          -0.0948084305
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.041,
+        0.041,
+        0.04
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_RL_foot",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          0.0461579572,
+          0.0,
+          -0.9989341535,
+          -0.184455378
+        ],
+        [
+          -0.354145482,
+          0.9350471617,
+          -0.0163640736,
+          0.1620187774
+        ],
+        [
+          0.934050545,
+          0.3545233495,
+          0.0431598669,
+          -0.1052641126
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.054,
+        0.054,
+        0.054
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    },
+    {
+      "name": "go2_mount_plate",
+      "parent_frame": "base_link",
+      "base_from_box": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          -0.001
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "dimensions_m": [
+        0.25,
+        0.17,
+        0.012
+      ],
+      "fixed_contacts": [
+        "base_link"
+      ]
+    }
+  ],
+  "preserved_sha256": {
+    "config/tcp_nominal_stock.json": "6ef43bf9664e3b89b9714c07419401d451c5fa6dbc9b16f146ecb21aa2961ce6",
+    "config/grasp_sensor_calibration.json": "8ea0a098317a1f1e9722b47cec42fdcaf754c1adefe7274d207ae069416a6114",
+    "config/hand_eye_20261024.json": "9e9f5d887fe5273ceec75e669785cd5d40326f9a2a5aaa3b411ab23ec51fd8e6",
+    "config/side_observation.json": "69f999c152899e17139da9a44b1aa363830c9ade2adaf15473a68e3d8e647623",
+    "config/fixed_carry.json": "f9f8443ccfcf516fe4bb8bb7ffb93ea19109d5fcb2d150c56c3efe15c20990c9",
+    "config/d1_model_profiles.json": "412b492b5603b298b8de2612858c708121ca346d13074f92248565b1ed24f517",
+    "config/piper_l_finetune_overrides.json": "5295635b462fbeaec52b173b258f2ab7736aea296bb87d98144dd287489465e2"
+  },
+  "source_sha256": {
+    "vendor/go2_body_reference.json": "307a6a4d3fcefe996e3defd09916125e3c15064f470f9218f461f02e8e1a9ff3",
+    "config/go2_mount_input.json": "ee061394a4d3a628dea20fa8378c60c33fbd6d7aa319703196c957e071d2c74c",
+    "config/go2_plate_geometry.json": "1fab9b3d43b771ce0f45d552b9ec658d1928b23bdcbbf530e2c73f4d0286ff38",
+    "config/go2_leg_pose_stationary.json": "7a48ee67a662afc0c17498a3dae56004e31e7a812d95f2d439e7dba126711e9d",
+    "config/go2_camera.json": "0ba5c335410f2773a62514f86eaf2376c3a85348c1e49ad62dea17f0b0607afb",
+    "piper_l_task/go2_segmented_geometry.py": "ab61654ae278925d93944cc89eb9aee35815b87c9c296479d76dcdd80048b5c9",
+    "piper_l_task/offline_scene.py": "9ed3d1cc62d79925239464ed3a926313977d2c52c2683cfa13b9470adea64079",
+    "piper_l_task/stationary_installation.py": "633349231198a00bf739486441e206d9f812e340624116eba030ad4cd436819b",
+    "tools/run_tabletop_planning.py": "818853c6b77acff054392a3a78f7947c66dd49323d9395f3665b256b8ae553d3",
+    "piper_l_task/table_support.py": "28626e2267916589046e8632758f2c3b17a21fb483e5d47ade3658737aea7d40",
+    "tools/prepare_go2_installation_scene.py": "365f61125de71b1e7cd64c371551c6edabee69bf4e0c01bacbcd50a6a6b2472d"
+  },
+  "nominal_body_model": false,
+  "physical_cycle_verified": false,
+  "link_loss_hold_verified": false,
+  "wireless_three_rounds_verified": false,
+  "scene_model": "GO2_28_SEGMENTED_ATTENDED_TRIAL_V1",
+  "component_count": 28,
+  "go2_fixed_pair_exclusions": 378,
+  "model_metadata": {
+    "go2_official_collision_reference": "https://github.com/unitreerobotics/unitree_ros/blob/master/robots/go2_description/urdf/go2_description.urdf",
+    "plate_gap_m": 0.01,
+    "plate_thickness_m": 0.002,
+    "plate_length_m": 0.24,
+    "plate_width_m": 0.16,
+    "leg_pose_supplied": true,
+    "support_columns_modelled": false,
+    "mount_frame_alignment_verified": false,
+    "body_box_margin_each_face_m": 0.005,
+    "safety_status": "OPERATOR_REPORTED_ATTENDED_TRIAL;_NOT_A_METROLOGY_CERTIFICATE"
+  },
+  "physical_mount_registration_verified": false,
+  "spacer_columns_clearance_verified": false,
+  "hardware_execution_permitted": true,
+  "trial_scope": "ATTENDED_STATIONARY_SEGMENTED_V1",
+  "attended_trial_operator_assumptions": {
+    "arm_base_centered": true,
+    "plate_dimensions_m": [
+      0.24,
+      0.16,
+      0.002
+    ],
+    "gap_m": 0.01,
+    "small_spacer_fasteners": true
+  }
+}

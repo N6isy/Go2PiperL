@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "aligned_to": "color",
+  "depth_encoding": "uint16",
+  "frame_id": "piper_l_camera_color_optical_frame",
+  "depth_scale_m": null,
+  "color_stamp_s": null,
+  "depth_stamp_s": null,
+  "intrinsics": {
+    "width": null,
+    "height": null,
+    "fx": null,
+    "fy": null,
+    "cx": null,
+    "cy": null,
+    "distortion_model": "none_rectified"
+  },
+  "notes": "Populate from that recording's rectified/aligned stream, not from D1 defaults. NPZ keys color_bgr:uint8 HxWx3 and depth_u16:uint16 HxW. Units meters after explicit depth scale."
+}

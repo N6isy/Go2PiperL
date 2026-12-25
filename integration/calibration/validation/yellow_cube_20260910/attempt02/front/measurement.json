@@ -1,0 +1,30 @@
+{
+  "camera_name": "front_camera",
+  "serial_no": "243222071711",
+  "optical_point_xyz_m": [
+    0.023204742455969117,
+    0.05225202531453064,
+    0.4130000174045563
+  ],
+  "sample_pixel_uv": [
+    361.0,
+    323.0
+  ],
+  "median_depth_m": 0.4130000174045563,
+  "yellow_area_px": 6779,
+  "yellow_components_with_depth": 5,
+  "valid_depth_samples": 5728,
+  "camera_matrix": [
+    605.9686889648438,
+    0.0,
+    326.9531555175781,
+    0.0,
+    605.943115234375,
+    246.337158203125,
+    0.0,
+    0.0,
+    1.0
+  ],
+  "color_depth_stamp_delta_s": 0.0,
+  "warning": "Visible yellow-surface centroid; viewpoint surface bias is included."
+}

@@ -1,0 +1,19 @@
+{
+  "source": "../camera_v3.dae",
+  "parts": 23,
+  "all_relative_mesh_files_exist": true,
+  "mujoco_import_geoms": 23,
+  "mujoco_import_meshes": 23,
+  "source_bounds_m": [
+    [
+      -0.08089241311690737,
+      -0.07322713315213036,
+      -0.025305151346906137
+    ],
+    [
+      0.08477395542993832,
+      9.457941731701343e-06,
+      0.10009787420347703
+    ]
+  ]
+}

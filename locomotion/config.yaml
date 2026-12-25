@@ -1,0 +1,118 @@
+# Robot Lab experiment configuration.
+# The effective config has exactly five top-level fields: robot, terrain, policy, train, play.
+# robot/terrain/policy own only their component parameters; train/play own runtime settings.
+
+robot:
+  name: "unitree_go2"
+
+terrain:
+  name: "random"
+
+policy:
+  name: "mlp"
+  init_noise_std: 1.0
+  actor_obs_normalization: false
+  critic_obs_normalization: false
+  activation: "elu"
+  actor_hidden_dims: [512, 256, 128]
+  critic_hidden_dims: [512, 256, 128]
+
+train:
+  num_envs: 4096
+  max_iterations: 20000
+  resume: false
+  load_run: null
+  load_checkpoint: null
+  reset_optimizer_on_resume: false
+
+  video:
+    length: 200
+    interval: 2000
+
+  viewer:
+    eye: [40.0, 0.0, 40.0]
+    resolution: [2560, 1440]
+
+  ppo:
+    experiment_name: null
+    num_steps_per_env: 24
+    freeze_actor_steps: 0
+    save_interval: 100
+    entropy_coef: 0.01
+    learning_rate: 1.0e-3
+    schedule: "adaptive"
+    num_learning_epochs: 5
+    num_mini_batches: 4
+    max_grad_norm: 1.0
+    actor_warmstart:
+      enabled: false
+      policy: "mlp"
+      source_policy_path: null
+      on_resume: false
+      verify_equivalence: true
+      verify_atol: 1.0e-5
+      verify_batch_size: 32
+      verify_seed: 1234
+
+play:
+  num_envs: 32
+  checkpoint: null
+
+  video:
+    enabled: true
+    length: 1000
+
+  viewer:
+    eye: [40.0, 40.0, 40.0]
+    resolution: [2560, 1440]
+
+  diagnostics:
+    diagnose_stuck: true
+    interval: 250
+    warmup_steps: 50
+    cmd_threshold: 0.3
+    vel_threshold: 0.15
+
+  ablation:
+    command_mode: "mixed"
+    train_like_terrain: false
+    train_like_env: false
+    upright_reset: false
+    reset_height_range: [0.0, 0.03]
+    reset_roll_pitch_range: 0.05
+
+  command_modes:
+    forward:
+      lin_vel_x: [0.5, 4.0]
+      lin_vel_y: [0.0, 0.0]
+      ang_vel_z: [0.0, 0.0]
+      heading_command: false
+      rel_heading_envs: 0.0
+      heading: [0.0, 0.0]
+    reverse:
+      lin_vel_x: [-2.0, -0.5]
+      lin_vel_y: [0.0, 0.0]
+      ang_vel_z: [0.0, 0.0]
+      heading_command: false
+      rel_heading_envs: 0.0
+      heading: [0.0, 0.0]
+    lateral:
+      lin_vel_x: [0.0, 0.0]
+      lin_vel_y: [-2.0, 2.0]
+      ang_vel_z: [0.0, 0.0]
+      heading_command: false
+      rel_heading_envs: 0.0
+      heading: [0.0, 0.0]
+    turn:
+      lin_vel_x: [0.0, 0.0]
+      lin_vel_y: [0.0, 0.0]
+      ang_vel_z: [-1.5, 1.5]
+      heading_command: false
+      rel_heading_envs: 0.0
+      heading: [0.0, 0.0]
+
+  lightweight_terrain:
+    max_init_terrain_level: null
+    num_rows: 5
+    num_cols: 5
+    curriculum: false

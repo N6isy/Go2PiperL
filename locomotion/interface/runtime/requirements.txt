@@ -1,0 +1,13 @@
+# ATEC Sim2Real runtime dependencies
+# Verified on Linux with CPython 3.10.
+#
+# Install directly into the active Python environment:
+#   python3.10 -m pip install -r requirements.txt
+#
+# The official Unitree SDK2 source is already vendored under
+# vendor/unitree_sdk2_python and is loaded by run_go2_policy.py. PyTorch,
+# Isaac Lab, RSL-RL, pytest and OpenCV are not required by this runner.
+
+numpy==2.2.6
+cyclonedds==0.10.2
+mujoco==3.3.6

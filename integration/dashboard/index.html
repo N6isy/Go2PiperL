@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go2 × PiPER-L · 移动抓取与返篮监看工作台</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-mark">G2</span>
+    <div>
+      <strong>Go2 × PiPER-L <span class="brand-divider">/</span> 实时任务监看工作台</strong>
+      <small>lab_full_v1 无线全向导航 · 双 D435i 视觉 · 本体电机热安全监看</small>
+    </div>
+  </div>
+  <div class="header-right">
+    <span id="headerTempBadge" class="badge neutral">狗温等待中</span>
+    <span id="headerBatteryBadge" class="badge neutral">电量 —</span>
+    <span id="connection" class="badge">连接中</span>
+    <span class="badge neutral">纯只读监看</span>
+    <button id="fullscreen" type="button">全屏展示</button>
+  </div>
+</header>
+
+<main>
+  <section class="mission-strip">
+    <div class="mission-heading">
+      <span class="eyebrow">MISSION OVERVIEW · 实验室移动抓取与返篮总览</span>
+      <h1 id="stage" aria-live="polite">等待数据</h1>
+      <p id="note">正在连接本机清爽只读监看服务…</p>
+    </div>
+    <div class="metrics">
+      <div class="completion-metric">
+        <small>任务进度</small>
+        <b id="completed">0 / 3</b>
+        <progress id="missionProgress" max="3" value="0" aria-label="已完成的演示轮次"></progress>
+      </div>
+      <div><small>总耗时</small><b id="total">00:00</b></div>
+      <div><small>本轮耗时</small><b id="roundTime">00:00</b></div>
+      <div><small>阶段耗时</small><b id="stageTime">00:00</b></div>
+    </div>
+  </section>
+
+  <section class="card thermal-panel" aria-label="Go2 本体 12 路电机温度与电驱状态">
+    <div class="card-title">
+      <div>
+        <span class="channel">THERMAL</span>
+        <h2>Go2 本体电机温度与电驱健康</h2>
+        <span class="panel-description">四腿 12 关节实时温度 · 后髋力矩 · 动力电池</span>
+      </div>
+      <div class="thermal-actions">
+        <span id="thermalAge" class="feed-tag">等待 /lowstate 遥测</span>
+        <button id="toggleThermal" type="button" aria-expanded="true">收起关节明细</button>
+      </div>
+    </div>
+    <div class="thermal-overview">
+      <div class="thermal-kpi">
+        <small>最高电机温度</small>
+        <div class="kpi-row"><strong id="go2MaxTemp">—</strong><span id="go2ThermalBadge" class="temp-pill normal">等待数据</span></div>
+        <span id="go2MaxMotor" class="kpi-sub">峰值位置：等待读取</span>
+      </div>
+      <div class="thermal-kpi">
+        <small>底盘姿态与后髋负载</small>
+        <div class="kpi-row"><strong id="go2SportMode">等待运动状态</strong></div>
+        <span id="go2RearHipTau" class="kpi-sub">双后髋峰值力矩：—</span>
+      </div>
+      <div class="thermal-kpi">
+        <small>动力电池与控制板</small>
+        <div class="kpi-row"><strong id="go2Battery">—</strong><span id="go2BatteryTemp" class="kpi-chip">电池 —</span></div>
+        <span id="go2BoardTemp" class="kpi-sub">主板 NTC：—</span>
+      </div>
+      <div class="thermal-kpi summary-kpi">
+        <small>热安全实时诊断（55°C 预警 / 65°C 禁行）</small>
+        <p id="go2ThermalSummary">连接无线 DDS 后自动实时展示四足 12 路电机温度与力矩。</p>
+      </div>
+    </div>
+    <div id="go2LegGrid" class="leg-grid"></div>
+  </section>
+
+  <div class="view-toolbar">
+    <div><h2>双路视觉与全向导航</h2><span>前置 RGB-D + PiPER-L 腕部视角 · 完整保留原始画幅</span></div>
+    <span class="section-index">01 / PERCEPTION &amp; NAVIGATION</span>
+  </div>
+
+  <div class="workspace" id="workspace">
+    <section class="card front-card">
+      <div class="card-title">
+        <div><span class="channel">CAM 01</span><h2>Go2 前置 RGB-D 相机</h2></div>
+        <span id="frontAge" class="feed-tag">未收到画面</span>
+      </div>
+      <div class="video" id="frontVideo">
+        <img id="front" src="/front.jpg" alt="Go2 前置相机实时画面">
+        <canvas id="boxes"></canvas>
+        <div id="frontEmpty" class="empty-state">
+          <span class="empty-kicker">前置视觉 · 5601</span>
+          <strong>等待前置相机画面</strong>
+          <p>收到新鲜 RGB-D 画面后自动叠加目标与黄篮检测框。</p>
+        </div>
+        <div class="video-status">
+          <span id="visualMode">等待视觉数据</span>
+          <span id="targetPill">等待目标</span>
+        </div>
+      </div>
+      <div class="detection-bar">
+        <div><small>当前识别</small><strong id="detectionName">暂无新鲜识别结果</strong></div>
+        <div><small>近端深度</small><strong id="depth">—</strong></div>
+        <div><small>偏角</small><strong id="bearing">—</strong></div>
+        <div><small>置信度</small><strong id="confidence">—</strong></div>
+      </div>
+      <p id="detectionNote" class="subnote">只展示当前程序的真实识别结果，不把任务目标当作已识别物体。</p>
+    </section>
+
+    <section class="card wrist-card">
+      <div class="card-title">
+        <div><span class="channel">CAM 02</span><h2>PiPER-L 腕部相机</h2></div>
+        <span id="wristAge" class="feed-tag">未收到画面</span>
+      </div>
+      <div class="video">
+        <img id="wrist" src="/wrist.jpg" alt="PiPER-L 腕部相机实时画面">
+        <div id="wristEmpty" class="empty-state">
+          <span class="empty-kicker">机械臂腕部视觉 · 18866</span>
+          <strong>等待腕部相机画面</strong>
+          <p>无线隧道连接后自动实时刷新，无需重启监看页。</p>
+        </div>
+        <div class="video-status"><span id="wristPhase">等待机械臂状态</span></div>
+      </div>
+      <div class="arm-summary">
+        <strong id="armLabel">等待机械臂状态</strong>
+        <div class="arm-facts">
+          <span id="payload">—</span>
+          <span id="armPose">—</span>
+        </div>
+        <div id="piperJoints" class="joint-strip">J1..J6 实时关节角等待连接（18868）</div>
+      </div>
+      <p id="armNote" class="subnote">抓取与携带期间请保持机械臂活动范围清空。</p>
+    </section>
+
+    <section class="card map-card" aria-label="独立导航地图区域">
+      <div class="card-title">
+        <div><span class="channel">MAP</span><h2>导航地图（lab_full_v1）</h2><span class="panel-description">全向直行路径 · 实时位姿 · 激光轮廓</span></div>
+        <div class="map-actions">
+          <span id="mapAge" class="feed-tag">未收到定位</span>
+          <button id="mapFocus" type="button" aria-pressed="false">展开地图</button>
+        </div>
+      </div>
+      <div class="map-image">
+        <img id="map" src="/map.jpg" alt="导航地图、规划路径、激光与机器人朝向">
+        <div id="mapEmpty" class="empty-state">
+          <span class="empty-kicker">SLAM TOOLBOX 定位视图</span>
+          <strong>等待地图与实时定位</strong>
+          <p>收到有效 map→base 定位后，实时渲染全局路径、激光点与 Go2 朝向箭头。</p>
+        </div>
+      </div>
+      <div class="map-legend">
+        <div class="legend-items">
+          <span><i class="green"></i>全局规划路径</span>
+          <span><i class="red"></i>Go2 位姿与朝向</span>
+          <span><i class="blue"></i>实时激光轮廓</span>
+        </div>
+        <span id="mapPose">定位未就绪</span>
+      </div>
+    </section>
+
+    <section class="card progress-card">
+      <div class="card-title">
+        <h2>任务进度与阶段记录</h2>
+        <span id="roundLabel" class="feed-tag">第 1 轮</span>
+      </div>
+      <div class="progress-content">
+        <div>
+          <h3>三类目标物体 · 处理状态</h3>
+          <div id="classes" class="class-list"></div>
+        </div>
+        <div>
+          <h3>阶段耗时流水</h3>
+          <div id="timeline" class="timeline"><p class="subnote">运行任务后自动记录各阶段耗时。</p></div>
+        </div>
+      </div>
+      <div class="notice">监看台全程纯只读（零 CAN 发送、零 Sport 控制指令）。若任意腿部电机温度达到 65°C，请立即执行卧倒散热。</div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <span>页面仅用于实时遥测监看，关闭网页不会停止机器人；急停与姿态控制请使用遥控器或终端命令。</span>
+  <span id="clock"></span>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

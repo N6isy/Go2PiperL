@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "kind": "REGISTERED_INITIAL_OBSERVATION_SCENE",
+  "frame": "piper_l_base",
+  "support_table": {
+    "normal": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "offset_m": 0.183,
+    "source": "manual_go2_mode7_ground",
+    "ground_to_mount_plane_m": 0.183,
+    "mount_plane_z_in_base_link_m": 0.0,
+    "operating_mode": 7,
+    "assumption": "Level ground and horizontal arm base assumed; base_link z=0 approximates physical mounting plane from base_link STL geometry"
+  },
+  "use": "INITIAL_OBSERVATION_ONLY",
+  "requires_unchanged_base_and_support": true,
+  "grasp_geometry_valid": false,
+  "hardware_execution_permitted": false,
+  "measurement_source": "Operator-measured 183mm from floor to PiPER-L bottom mounting plane in Go2 mode 7",
+  "physical_path_collision_verified": false
+}

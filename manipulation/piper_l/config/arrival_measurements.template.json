@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "status": "UNMEASURED_DO_NOT_EXECUTE",
+  "hardware": {
+    "nameplate_model": null,
+    "arm_serial": null,
+    "firmware_version": null,
+    "gripper_model": null,
+    "can_adapter_serial": null,
+    "manufacturer_confirmed_bitrate": null,
+    "camera_serial": null
+  },
+  "power_and_mount": {
+    "manufacturer_confirmed_voltage_v": null,
+    "manufacturer_confirmed_peak_current_a": null,
+    "arm_gripper_camera_bracket_total_mass_kg": null,
+    "go2_payload_and_center_of_mass_review": null,
+    "mount_fastener_and_thread_review": null,
+    "cable_workspace_review": null,
+    "emergency_stop_and_power_loss_behavior": null
+  },
+  "calibration_evidence": {
+    "tcp_translation_report": null,
+    "tcp_axis_measurement": null,
+    "mount_registration_report": null,
+    "hand_eye_report": null,
+    "held_out_camera_point_error_report": null,
+    "intrinsics_and_depth_scale_record": null
+  },
+  "commissioning_evidence": {
+    "joint_direction_zero_limits": null,
+    "source_feedback_freshness": null,
+    "cancel_stop_and_controller_fault": null,
+    "real_go2_camera_cable_collision_scene": null,
+    "folded_observe_carry_release_poses": null,
+    "empty_single_cycle": null,
+    "empty_three_cycles": null,
+    "loaded_grasp_drop": null
+  }
+}

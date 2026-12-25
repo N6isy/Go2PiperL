@@ -1,0 +1,9 @@
+{
+  "same_plate_centre_and_orientation": true,
+  "additional_height_interval_m": [
+    0.012,
+    0.014
+  ],
+  "source": "operator confirmation in this session on2026-11-17",
+  "meaning": "increase of mounting plane only; arm-body heights are not substituted"
+}

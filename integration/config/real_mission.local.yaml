@@ -1,0 +1,100 @@
+# Site-specific configuration captured on 2026-09-14.
+# Do not copy these map coordinates to another room or move the yellow basket
+# without recording a new staging pose.
+
+mission:
+  map_frame: map
+  maximum_cycles: 0
+  no_target_scan_limit: 3
+
+map:
+  name: lab_full_v1
+  pose_graph_prefix: /home/liuzeqi/EAI/go2/config/lab_full_v1
+  occupancy_yaml: /home/liuzeqi/EAI/go2/maps/lab_full_v1.yaml
+  resolution_m: 0.05
+  pose_graph_sha256: 0b0befb55ea9fd4ecd77163463b3afc0611b411cf2f0ea92fcfa2ec0a6adc2da
+  pose_graph_data_sha256: 490f07e4b44646361f499fce499e6a82a43967f8bb7c96da8e6df1d3c49cfb6b
+  occupancy_image_sha256: e1779f6138c43d8caefb7d1600ac8ae54f7b788977eb39e34b16f99a3c3fbb28
+  occupancy_yaml_sha256: 90247d70fab47940a2d867773a9f2958a601932985b908bcf478885503b62aba
+
+drop_zone:
+  # 2026-12-01 operator-verified visual pre-dock candidate recorded in lab_full_v1.
+  # 10.01s stationary scan matching (24 poses, x_span=0.078m, y_span=0.054m, yaw_span=1.54deg):
+  # pose_topic=(+1.67631, -0.06220, -82.3894 deg), tf_map_base=(+1.67394, -0.06398, -82.3442 deg).
+  staging_pose:
+    frame_id: map
+    x_m: 1.676
+    y_m: -0.062
+    yaw_deg: -82.4
+    validation: front_approach_candidate_pending_nav_verification
+
+  # 篮周面向可达区：允许机器狗从实验室任意无障碍方向接近篮子周边环带，
+  # 进入范围后立即退出 Nav2 并交由防漂移闭环面篮转向 + 前视 RGB-D 视觉停靠。
+  basket_center:
+    frame_id: map
+    x_m: 1.849
+    y_m: -0.216
+    approach_standoff_m: 0.95
+    zone_handoff_radius_m: 1.08
+    target_handoff_radius_m: 0.32
+    visual_zone_radius_m: 1.85
+
+  basket:
+    side: front
+    length_m: 0.40
+    width_m: 0.28
+    height_m: 0.23
+    fixed_in_room: true
+
+  # Historical lying/right-side drop target only. It succeeded once in the
+  # previous arrangement and MUST NOT be replayed from the new front dock.
+  lying_bin_target_base_link:
+    x_m: 0.00
+    y_m: -0.40
+    z_m: -0.20
+    validation: legacy_right_side_only_not_for_front_dock
+
+  # The empty-gripper x=0.70 m reach was visually accepted inside the basket.
+  # Automatic loaded release remains disabled until a held-object plan-only
+  # check and the complete map-to-visual return are validated with supervision.
+  standing_drop:
+    enabled: false
+    mode: fixed_forward_pose
+    fixed_joint_goal_deg: null
+    plan_only_service: /arm/tasks/plan_drop
+    empty_plan_only_service: /arm/tasks/plan_empty_drop
+    # 2026-09-27 x=0.70 empty real-arm preview succeeded; operator visually
+    # confirmed the final standing Go2 pose and arm reach are suitable.
+    # Actual selected TCP was near (0.672, 0.034, 0.083) m in base_link.
+    bin_target_base_link:
+      x_m: 0.70
+      y_m: 0.01
+      z_m: -0.225
+    bin_rim_height_m: 0.23
+    release_clearance_m: 0.08
+    settle_time_s: 3.0
+    validation: empty_real_motion_succeeded_operator_accepted_loaded_pending
+
+patrol:
+  # Full laboratory scene (lab_full_v1): four-point polygon boundary removed.
+  # Nav2 costmaps and live LiDAR obstacle layers remain authoritative.
+  boundary_file: /home/liuzeqi/EAI/main/Go2_Codebase/integration/config/lab_full_v1_patrol_boundary.json
+  boundary_sha256: 0b6cca9ae9ef0fa7f7cf446ab6da9ac7499138da8f36f48e9866763c224e498d
+  boundary_area_m2: 6.827
+  pickup_region:
+    frame_id: map
+    validation: operator_drawn_patrol_polygon
+    points:
+      - [0.06, 1.71]
+      - [3.91, 1.61]
+      - [3.91, -0.09]
+      - [-0.04, -0.09]
+  ignore_drop_zone_radius_m: 0.48
+  # Default patrol entry pose in lab_full_v1 (set near the recorded fixed boot pose
+  # for full-lab unbounded navigation and plan-only checks).
+  entry_pose:
+    frame_id: map
+    x_m: 0.021
+    y_m: 0.040
+    yaw_deg: -3.1
+    validation: inside_pickup_and_transport_boundaries

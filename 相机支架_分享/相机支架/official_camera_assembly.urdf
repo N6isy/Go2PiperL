@@ -1,0 +1,215 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="official_piper_camera_assembly_preview">
+  <mujoco>
+    <compiler discardvisual="false" />
+  </mujoco>
+  <link name="camera_assembly">
+    <visual name="assembly_part_00">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_00.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_00">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_01">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_01.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_01">
+        <color rgba="0.20392156862745098 0.20392156862745098 0.20392156862745098 0.788235294117647" />
+      </material>
+    </visual>
+    <visual name="assembly_part_02">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_02.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_02">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_03">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_03.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_03">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_04">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_04.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_04">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_05">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_05.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_05">
+        <color rgba="0.20392156862745098 0.20392156862745098 0.20392156862745098 0.788235294117647" />
+      </material>
+    </visual>
+    <visual name="assembly_part_06">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_06.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_06">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_07">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_07.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_07">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_08">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_08.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_08">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_09">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_09.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_09">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_10">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_10.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_10">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_11">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_11.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_11">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_12">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_12.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_12">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_13">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_13.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_13">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_14">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_14.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_14">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_15">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_15.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_15">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_16">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_16.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_16">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_17">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_17.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_17">
+        <color rgba="0.9803921568627451 0.9803921568627451 0.9803921568627451 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_18">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_18.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_18">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_19">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_19.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_19">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_20">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_20.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_20">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_21">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_21.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_21">
+        <color rgba="0.7843137254901961 0.7843137254901961 0.7843137254901961 1.0" />
+      </material>
+    </visual>
+    <visual name="assembly_part_22">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/part_22.obj" scale="1 1 1" />
+      </geometry>
+      <material name="part_color_22">
+        <color rgba="0.33725490196078434 0.33725490196078434 0.33725490196078434 1.0" />
+      </material>
+    </visual>
+  </link>
+</robot>

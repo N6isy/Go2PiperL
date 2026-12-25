@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "kind": "PIPER_L_CAPTURED_CARRY_CANDIDATE",
+  "name": "user_requested_supported_fold",
+  "created_local": "2026-11-13T11:01:23.431248+08:00",
+  "captured_start_wall_s": 1794538816.811239,
+  "captured_end_wall_s": 1794538819.8127246,
+  "frame": "piper_l_base",
+  "joint_order": [
+    "J1",
+    "J2",
+    "J3",
+    "J4",
+    "J5",
+    "J6"
+  ],
+  "joints_rad": [
+    -0.014643312424232424,
+    -0.045238934211693026,
+    0.04619886530028991,
+    0.024225170017681295,
+    0.4731936668007027,
+    -0.06698573669154237
+  ],
+  "joints_deg": [
+    -0.839,
+    -2.592,
+    2.6470000000000002,
+    1.3880000000000001,
+    27.112000000000005,
+    -3.838
+  ],
+  "motor_positions_rad": [
+    -0.014,
+    -0.032,
+    0.036000000000000004,
+    0.024,
+    0.465,
+    -0.066
+  ],
+  "gripper": {
+    "mode": "width",
+    "width_m": 0.0959,
+    "reported_force_N": 0.0,
+    "flags": 0
+  },
+  "controller": {
+    "ctrl_mode": 0,
+    "arm_status": 1,
+    "motion_mode": 1,
+    "teach_status": 0,
+    "motion_status": 1,
+    "err_status": 0
+  },
+  "driver_enable_flags": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "stationarity": {
+    "span_s": 2.695026105007855,
+    "joint_sample_count": 540,
+    "controller_range_deg": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "motor_range_deg": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "requested_use": [
+    "loaded_carry_hold",
+    "empty_stowed_hold"
+  ],
+  "post_arrival_requirements": {
+    "keep_all_axes_enabled": true,
+    "require_normal_CAN_J_and_verified_hold": true,
+    "disable_after_arrival": false
+  },
+  "support_contact": {
+    "source": "user_report",
+    "description": "One arm part rests on another arm part",
+    "contact_pair_verified": false,
+    "contact_load_verified": false
+  },
+  "qualification": {
+    "captured_actual_hardware": true,
+    "CAN_transmitted": false,
+    "motion_sent": false,
+    "enable_reset_disable_sent": false,
+    "holding_force_verified": false,
+    "active_configuration": false,
+    "usable_as_motion_target": false,
+    "SDK_target_bound_violations": [
+      {
+        "joint": 2,
+        "value_deg": -2.592,
+        "minimum_deg": 0.0,
+        "maximum_deg": 180.0
+      },
+      {
+        "joint": 3,
+        "value_deg": 2.6470000000000002,
+        "minimum_deg": -170.0,
+        "maximum_deg": 0.0
+      }
+    ],
+    "reason": "Captured in electronic stop; exact measured angles are outside current command limits. No clamping, zero change or collision exemption applied.",
+    "loaded_path_verified": false,
+    "empty_path_verified": false,
+    "Go2_walking_verified": false
+  },
+  "source": {
+    "passive_capture": "output/supported_carry_candidate_20261113_110016_758938/passive_feedback.jsonl",
+    "sha256": "bf924bf7cb08c35e7d8ff0e686cf1e2c503872b25948d9c3364208e7a07c0b8e",
+    "active_carry_config_sha256_unchanged": "16d815678de01f24bb65eb82cc3363341f53e2ed77eaa556f75913ff185e9f1e"
+  }
+}

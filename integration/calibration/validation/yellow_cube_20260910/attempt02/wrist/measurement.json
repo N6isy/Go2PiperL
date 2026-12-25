@@ -1,0 +1,30 @@
+{
+  "camera_name": "wrist_camera",
+  "serial_no": "233622079350",
+  "optical_point_xyz_m": [
+    0.015042279344867461,
+    -0.03784283766295266,
+    0.8320000171661377
+  ],
+  "sample_pixel_uv": [
+    327.0,
+    224.0
+  ],
+  "median_depth_m": 0.8320000171661377,
+  "yellow_area_px": 1750,
+  "yellow_components_with_depth": 3,
+  "valid_depth_samples": 1201,
+  "camera_matrix": [
+    608.7847290039062,
+    0.0,
+    315.9933776855469,
+    0.0,
+    608.35107421875,
+    251.67034912109375,
+    0.0,
+    0.0,
+    1.0
+  ],
+  "color_depth_stamp_delta_s": 0.0,
+  "warning": "Visible yellow-surface centroid; viewpoint surface bias is included."
+}

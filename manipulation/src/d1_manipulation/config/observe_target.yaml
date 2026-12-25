@@ -1,0 +1,219 @@
+d1_base_planning_scene:
+  ros__parameters:
+    planning_frame: base_link
+    ground_collision_id: ground
+    ground_surface_z_m: -0.225248769402
+    ground_centre_x_m: 0.3
+    ground_dimensions_m: [2.0, 2.0, 0.02]
+    go2_platform_collision_id: go2_platform
+    go2_platform_position_m: [-0.044763, 0.0, -0.096688269402]
+    go2_platform_dimensions_m: [0.753442, 0.338254, 0.255121]
+
+d1_observe_target:
+  ros__parameters:
+    action_name: /arm/internal/observe_target
+    planning_frame: base_link
+    gravity_frame: world
+    arm_group: arm
+    link6_frame: Link6
+    color_optical_frame: wrist_camera_color_optical_frame
+    color_camera_info_topic: /wrist_camera/color/camera_info
+
+    # Ordered samples. The server uses beta as the outer loop, alpha as the
+    # middle loop, and distance as the inner loop without re-sorting. The
+    # leading (0, 65, 0.60) candidate is plan-only validated from D1095's
+    # captured near-STOWED state at the integrated target positions
+    # (0, -0.26, -0.20) and (0, +/-0.35, -0.20). All other samples remain as
+    # fallbacks for perception and placement variation.
+    beta_degrees: [0.0, -5.0, 5.0, -10.0, 10.0, -15.0, 15.0]
+    alpha_degrees: [65.0, 70.0, 60.0, 55.0, 50.0, 45.0, 40.0, 35.0, 30.0]
+    distances_m: [0.60, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30]
+
+    tf_timeout_s: 10.0
+    planning_time_s: 1.5
+    planning_attempts: 2
+    velocity_scaling: 0.10
+    acceleration_scaling: 0.10
+    position_tolerance_m: 0.005
+    orientation_tolerance_rad: 0.03
+    camera_settle_s: 0.5
+    max_target_pixel_error: 50.0
+    real_joint_goal_tolerance_rad: 0.034906585
+    real_joint_goal_stable_samples: 3
+    real_joint_goal_assumed_speed_deg_s: 10.0
+    real_joint_goal_timeout_padding_s: 3.0
+    real_joint_goal_minimum_timeout_s: 5.0
+    real_joint_goal_feedback_timeout_s: 1.5
+
+d1_pick_object:
+  ros__parameters:
+    action_name: /arm/tasks/pick_object
+    observe_action_name: /arm/internal/observe_target
+    target_detection_service_name: /arm/perception/detect_target
+    # A pure onboard DetectTarget call takes about 11.4 s on the current
+    # ARM64 deployment.  Leave headroom for post-motion camera settling and
+    # cold/runtime contention instead of abandoning a still-running request
+    # at the former hard-coded 15 s boundary.
+    target_detection_timeout_s: 30.0
+    # A completed real run returned a valid, 0.963-confidence cube result only
+    # 87 ms after the nominal 30 s deadline.  This short grace applies only to
+    # an already-running request; it does not slow normal detections.
+    target_detection_grace_s: 2.0
+    # COARSE/FINE/FINETUNE estimators run the same CPU-backed perception
+    # adapter and need the same post-motion contention headroom.
+    perception_estimation_timeout_s: 30.0
+    cube_estimation_service_name: /arm/perception/estimate_cube
+    zucchini_estimation_service_name: /arm/perception/estimate_zucchini
+    bowl_estimation_service_name: /arm/perception/estimate_bowl
+    held_object_verification_service_name: /arm/perception/verify_held_object
+    planning_frame: base_link
+    gravity_frame: world
+    arm_group: arm
+    link6_frame: Link6
+    tcp_frame: tcp_link
+    color_optical_frame: wrist_camera_color_optical_frame
+    cube_size_m: 0.05
+    pregrasp_distance_max_m: 0.040
+    pregrasp_distance_min_m: 0.015
+    pregrasp_distance_step_m: 0.005
+    grasp_distance_min_m: -0.040
+    grasp_distance_max_m: -0.024
+    grasp_distance_step_m: 0.002
+    cube_joint5_motion_weight: 2.0
+    # PREGRASP visual fine-tuning is the default cube grasp path. The safe
+    # prism is calibrated for the shared D1 + wrist-camera hardware layout.
+    cube_finetune_enabled: true
+    cube_finetune_camera_frame: wrist_camera_color_optical_frame
+    cube_finetune_closing_axis_camera: [-0.9964914766084, 0.030719609390554355, -0.07785269838420857]
+    cube_finetune_finger_axis_camera: [0.008596773865607941, 0.9628521848541389, 0.26989213697459724]
+    # Three physically validated repeats per side, median bounds with a
+    # 1 mm inward margin (2026-09-01 cube closing recalibration).
+    cube_finetune_closing_bounds_m: [-0.0438555537223105, -0.0369900579346173]
+    cube_finetune_finger_bounds_m: [0.07775923811314761, 0.11838677790731594]
+    cube_finetune_gain: 0.4
+    cube_finetune_max_step_m: 0.008
+    # The integrated lying pose can begin about 18 mm outside the calibrated
+    # prism.  A 20 mm path budget was exhausted by bounded, collision-checked
+    # corrections before the residual reached zero (2026-09-14: 7.1 mm
+    # remained). Keep the prism unchanged, but allow enough closed-loop travel
+    # to actually enter it.
+    cube_finetune_max_total_m: 0.035
+    cube_finetune_max_corrections: 8
+    # While the estimate is outside the calibrated prism, one frame is enough
+    # to choose a bounded correction. Once it first appears inside, reacquire
+    # the complete three-frame set before allowing descent.
+    cube_finetune_adaptive_sampling: true
+    cube_finetune_quick_samples: 1
+    cube_finetune_samples: 3
+    cube_finetune_max_stddev_m: 0.002
+    cube_finetune_settle_s: 0.5
+    # A single D435 depth/segmentation outlier was observed on the first
+    # post-motion sample while the following two estimates agreed. Keep the
+    # 2 mm safety threshold and reacquire one complete three-frame set rather
+    # than accepting a noisy set or widening the descent gate.
+    cube_finetune_stability_retries: 1
+    cube_finetune_stability_retry_settle_s: 1.0
+    # All PREGRASP visual corrections use a slow uniform joint speed. Success
+    # is determined only by entering the calibrated region within the configured moves.
+    # Joint feedback only guards against leaving the start-to-target interval by 4 deg.
+    finetune_motion_speed_deg_s: 5.0
+    finetune_execution_guard_margin_rad: 0.069813170
+    finetune_completion_stable_range_rad: 0.005235988
+    finetune_completion_stable_samples: 5
+    finetune_completion_sample_period_s: 0.12
+    lift_distance_m: 0.10
+    carry_joint_positions: [0.0, -1.54, 1.546, 0.0, -0.6, 1.57]
+    top_observation_distance_m: 0.35
+    top_observation_distances_m: [0.35, 0.40, 0.45, 0.50, 0.55, 0.60]
+    top_observation_roll_degrees: [0.0, 90.0, -90.0, 180.0, 45.0, -45.0, 135.0, -135.0]
+    camera_settle_s: 0.5
+    cartesian_step_m: 0.005
+    minimum_cartesian_fraction: 0.999
+    gripper_open_m: 0.03
+    grasp_settle_s: 0.5
+    gripper_verify_settle_s: 0.5
+    gripper_verify_sample_s: 1.0
+    gripper_verify_min_samples: 5
+    gripper_verify_min_pass_ratio: 0.8
+    gripper_safe_closed_angle_deg: -30.0
+    gripper_safe_open_angle_deg: 60.0
+    gripper_travel_m: 0.03
+    zucchini_length_m: 0.15
+    zucchini_width_m: 0.040
+    zucchini_height_m: 0.03312
+    # Explicit TCP-to-ground PREGRASP search. 90 mm reproduces the camera
+    # working distance validated by cube top + 40 mm.
+    zucchini_pregrasp_ground_clearance_max_m: 0.090
+    zucchini_pregrasp_ground_clearance_min_m: 0.065
+    zucchini_pregrasp_ground_clearance_step_m: 0.005
+    zucchini_tcp_ground_clearance_m: 0.001
+    zucchini_tcp_ground_clearance_max_m: 0.015
+    zucchini_tcp_ground_clearance_step_m: 0.002
+    zucchini_joint5_motion_weight: 2.0
+    # Two physically validated boundaries define a closing-direction safe
+    # slab. It is intentionally unbounded along finger length and gravity.
+    # FINETUNE_GRASP drives the perceived local-axis midpoint toward the slab
+    # centre, rather than merely accepting a point close to either boundary.
+    zucchini_finetune_enabled: true
+    zucchini_finetune_camera_frame: wrist_camera_color_optical_frame
+    zucchini_finetune_closing_axis_camera: [-0.9968582850544625, 0.025625090897871242, -0.07494607551267711]
+    zucchini_finetune_gravity_axis_camera: [0.0788559187407329, 0.23224371268360905, -0.9694558277706562]
+    zucchini_finetune_closing_bounds_m: [-0.045322211086450064, -0.02828342224597395]
+    zucchini_finetune_gain: 0.4
+    zucchini_finetune_max_step_m: 0.008
+    zucchini_finetune_max_total_m: 0.020
+    zucchini_finetune_max_corrections: 5
+    zucchini_finetune_samples: 3
+    zucchini_finetune_max_stddev_m: 0.002
+    zucchini_finetune_settle_s: 0.5
+    bowl_pregrasp_distance_max_m: 0.080
+    bowl_pregrasp_distance_min_m: 0.015
+    bowl_pregrasp_distance_step_m: 0.005
+    bowl_radius_m: 0.058
+    bowl_height_m: 0.05001143
+    bowl_joint5_motion_weight: 2.0
+    planning_time_s: 5.0
+    planning_attempts: 6
+    velocity_scaling: 0.10
+    acceleration_scaling: 0.10
+    position_tolerance_m: 0.005
+    orientation_tolerance_rad: 0.03
+
+d1_drop_object:
+  ros__parameters:
+    action_name: /arm/tasks/drop_object
+    plan_only_service_name: /arm/tasks/plan_drop
+    plan_empty_service_name: /arm/tasks/plan_empty_drop
+    planning_frame: base_link
+    gravity_frame: world
+    arm_group: arm
+    tcp_frame: tcp_link
+    go2_platform_collision_id: go2_platform
+    drop_keepout_margin_m: 0.050
+    base_scene_wait_timeout_s: 5.0
+    # The goal target is the basket bottom centre. Nominal release height is
+    # 0.23 m rim height + 0.08 m clearance above that rim.
+    bin_rim_height_m: 0.23
+    release_clearance_m: 0.08
+    minimum_release_clearance_m: 0.05
+    height_offsets_m: [0.0, -0.010, 0.010, -0.020, 0.020, -0.030, 0.030, -0.040, 0.040, -0.050, 0.050, -0.060, 0.060, -0.080, 0.080]
+    y_offsets_m: [0.0, 0.003, -0.003, 0.006, -0.006, 0.009, -0.009, 0.012, -0.012, 0.015, -0.015]
+    yaw_offsets_degrees: [0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 60.0, -60.0, 75.0, -75.0, 90.0, -90.0]
+    gripper_open_m: 0.03
+    gripper_open_hold_s: 0.5
+    empty_preview_hold_s: 10.0
+    # Exactly this target selects the operator-validated forward TCP pose for
+    # both empty and held-object planning. A held object still requires its own
+    # collision-checked plan before any release; other targets keep the legacy
+    # downward candidate search.
+    front_fixed_enabled: true
+    front_fixed_target_base_link_m: [0.70, 0.01, -0.225]
+    front_fixed_target_tolerance_m: 0.005
+    # Match MoveIt's FixStartStateBounds adapter before collision validation.
+    start_state_bounds_tolerance_rad: 0.1
+    planning_time_s: 5.0
+    planning_attempts: 6
+    velocity_scaling: 0.10
+    acceleration_scaling: 0.10
+    position_tolerance_m: 0.005
+    orientation_tolerance_rad: 0.03

@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Restricted, supervised PiPER-L tabletop preparation or zero-and-hold.
+
+Default is read-only. Does not recalibrate, change controller limits, operate
+the gripper, or start any Go2/task process. Success leaves the arm enabled.
+"""
+import argparse
+from collections import deque
+from dataclasses import asdict
+import fcntl
+import hashlib
+import json
+import math
+from pathlib import Path
+import signal
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from piper_l_task.bench_home import BenchHome, near_home
+from piper_l_task.bench_j1_turn import BenchJ1Turn
+from piper_l_task.bench_calibration_wrist import BenchCalibrationWrist,CalibrationObservationUnavailable
+from piper_l_task.calibration_sweep import calibration_start,POSES
+from piper_l_task.bench_teach_recovery import BenchTeachRecovery,observe_recovery_start
+from piper_l_task.bench_restart import BenchRestart,restart_start
+from piper_l_task.bench_failure import retain_stationary_timeout
+from piper_l_task.bench_tabletop_observe import BenchTabletopObserve,observe_start
+from piper_l_task.bench_tabletop_hover import BenchTabletopHover
+from piper_l_task.feedback import FeedbackStore, SOURCE_IDS, GRIPPER_ID
+from piper_l_task.feedback_capture import open_feedback_capture
+from piper_l_task.watchdog import DeadlineWatchdog
+from monitor_feedback import receive_loop
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--channel', required=True)
+    p.add_argument('--stage', choices=('prepare','home','incremental','j1-left','cal-pose','cal-view-return','teach-observe','restart-prepare','restart-zero','restart-observe','tabletop-observe','tabletop-hover'), default='prepare')
+    p.add_argument('--hover-plan',type=Path)
+    p.add_argument('--hover-return',action='store_true')
+    p.add_argument('--observe-j5-deg',type=int,choices=(0,15),default=15)
+    p.add_argument('--observe-plan',type=Path)
+    p.add_argument('--visibility-stop-log',type=Path)
+    p.add_argument('--restart-plan',type=Path)
+    p.add_argument('--calibration-target-deg',type=int,nargs=2)
+    p.add_argument('--expected-calibration-start-deg',type=int,nargs=2)
+    p.add_argument('--speed-percent', type=int, choices=(1,2,3,4,5),default=1)
+    p.add_argument('--max-steps', type=int, default=1)
+    p.add_argument('--execute', action='store_true')
+    p.add_argument('--confirm', default='')
+    p.add_argument('--output', required=True, type=Path)
+    a = p.parse_args()
+    if a.channel != 'can0':
+        p.error('this commissioned bench entry is restricted to verified can0')
+    token = ('SUPERVISED_PIPER_L_TABLETOP_NO_CONTACT' if a.stage=='tabletop-hover' else
+             'SUPERVISED_PIPER_L_TABLETOP_OBSERVE' if a.stage=='tabletop-observe' else
+             'SUPERVISED_PIPER_L_TEACH_RECOVERY' if a.stage=='teach-observe' else
+             'SUPERVISED_PIPER_L_CALIBRATION_VIEW_RETURN' if a.stage=='cal-view-return' else
+             'SUPERVISED_PIPER_L_CALIBRATION_WRIST' if a.stage=='cal-pose' else
+             'SUPERVISED_PIPER_L_LEFT_90' if a.stage=='j1-left' else 'SUPERVISED_PIPER_L_ZERO_HOLD')
+    if a.stage=='cal-pose' and (a.calibration_target_deg is None or tuple(a.calibration_target_deg) not in {(p[0],p[1]) for p in POSES}):
+        p.error('fixed calibration waypoint required')
+    if a.stage=='cal-view-return' and a.visibility_stop_log is None:
+        p.error('reviewed visibility-stop evidence required')
+    if a.execute and a.confirm != token:
+        p.error('current supervised tabletop authorization required')
+    if a.execute and a.stage in ('restart-zero','restart-observe') and a.restart_plan is None:
+        p.error('restart-zero requires the matching offline self-collision report')
+    if a.execute and a.stage=='tabletop-observe' and a.observe_plan is None:
+        p.error('tabletop-observe requires the matching model/table collision report')
+    hover=None
+    if a.stage=='tabletop-hover':
+        if a.hover_plan is None:p.error('reviewed no-contact hover manifest required')
+        hover=json.loads(a.hover_plan.read_text())
+        root=Path(__file__).resolve().parents[1]
+        if (hover.get('kind')!='TABLETOP_NO_CONTACT_HOVER' or hover.get('minimum_tcp_above_cube_m',0)<.055
+            or hover.get('gripper_operation') is not False):
+            p.error('only a checked no-contact hover manifest accepted')
+        for name,digest in hover['source_hashes'].items():
+            if hashlib.sha256((root/name).read_bytes()).hexdigest()!=digest:
+                p.error('calibration or mount registration changed since planning')
+        if hashlib.sha256(Path(hover['source_plan']).read_bytes()).hexdigest()!=hover['source_plan_sha256']:
+            p.error('source collision plan changed')
+        if a.execute and not a.hover_return and not 0<=time.time()-hover['camera_stamp_s']<=300:
+            p.error('target observation older than5min; capture and replan before approach')
+        if a.execute:
+            checked=json.loads(Path(hover['command_path_collision_check']).read_text())
+            if (checked.get('valid') is not True or checked.get('purpose')!='TABLETOP_HOVER_COMMANDS'
+                or checked.get('manifest_sha256')!=hashlib.sha256(a.hover_plan.read_bytes()).hexdigest()):
+                p.error('actual hover command path lacks its matching collision check')
+    if a.execute and (a.speed_percent != 1 or a.stage == 'home'):
+        p.error('only 1% prepare/incremental paths commissioned; direct whole-home execution suspended')
+    if not 1 <= a.max_steps <= 40 or (a.stage == 'incremental' and a.speed_percent != 1):
+        p.error('incremental stage requires speed1; max-steps must be 1..40')
+    from importlib.metadata import version
+    if version('pyAgxArm') != '1.0.0':
+        raise RuntimeError('SDK version changed; review before hardware writes')
+    import can
+    from pyAgxArm import create_agx_arm_config, AgxArmFactory, ArmModel
+    lock = open('/tmp/piper_l_bench_home_can0.lock', 'a')
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    stopped = threading.Event()
+    records, record_lock = deque(maxlen=20000), threading.Lock()
+    arm = bus = reader = watcher = controller = None
+    last_print = 0.
+    sent_stop = False
+    def interrupted(*_): raise KeyboardInterrupt('operator interrupted bench run')
+    signal.signal(signal.SIGTERM, interrupted)
+
+    with a.output.open('x', encoding='utf-8') as log:
+        def emit(phase, data):
+            nonlocal last_print
+            row = dict(monotonic=time.monotonic(), phase=phase,
+                       data=asdict(data) if hasattr(data,'source_times') else data)
+            log.write(json.dumps(row)+'\n')
+            log.flush()
+            with record_lock:
+                batch = list(records)
+                records.clear()
+            for raw in batch:
+                log.write(json.dumps(raw)+'\n')
+            if time.monotonic()-last_print >= 1. or not hasattr(data,'source_times') or phase.isupper():
+                if hasattr(data,'source_times'):
+                    row['data'] = dict(q_deg=[round(math.degrees(v),3) for v in data.joints],
+                                       enabled=data.enabled, status=data.arm_status,
+                                       ctrl=data.ctrl_mode, mode=data.motion_mode,
+                                       velocity_deg_s=[round(math.degrees(v),3) for v in data.velocities])
+                print(json.dumps(row), flush=True)
+                last_print = time.monotonic()
+        try:
+            bus,store = open_feedback_capture(can.Bus,interface='socketcan', channel=a.channel,
+                          receive_own_messages=True,
+                          can_filters=[dict(can_id=i,can_mask=0x7FF,extended=False)
+                                       for i in SOURCE_IDS+(GRIPPER_ID,0x150,0x151,0x155,0x156,0x157)])
+            wall,mono=store.wall_anchor,store.started
+            reader = threading.Thread(target=receive_loop,
+                                      args=(bus,store,stopped,records,record_lock), daemon=True)
+            reader.start()
+            cfg = create_agx_arm_config(robot=ArmModel.PIPER_L,firmeware_version='v189',
+                                       interface='socketcan',channel=a.channel,local_loopback=True)
+            arm = AgxArmFactory.create_arm(cfg)
+            arm.connect()
+            arm.set_joint_limits_enabled(True)  # Local SDK target validation only.
+            time.sleep(.5)
+            firmware = arm.get_firmware(timeout=2.)
+            emit('FIRMWARE_QUERY', firmware)
+            if not firmware or firmware.get('software_version') != 'S-V1.9-1' or firmware.get('node_type') != 'Piper_':
+                raise RuntimeError('firmware identity changed/unverified')
+            while time.monotonic()-mono < 3.:
+                health = store.view()[1]
+                if health['fault']: raise RuntimeError(health['fault'])
+                if not health['missing']: break
+                time.sleep(.02)
+            s = store.snapshot()
+            gripper=store.view()[0][GRIPPER_ID].values
+            if a.stage=='tabletop-hover':
+                expected=hover['goal_joints_rad'] if a.hover_return else hover['start_joints_rad']
+                if (len(expected)!=6 or max(abs(a-b) for a,b in zip(s.joints,expected))>math.radians(.15)
+                    or gripper[0]!='width' or abs(gripper[1]-hover['gripper_width_m'])>.001):
+                    raise ValueError('actual arm/gripper differs from the reviewed no-contact hover start')
+            if a.execute and a.stage=='tabletop-observe':
+                report=json.loads(a.observe_plan.read_text())
+                if (report.get('valid') is not True or report.get('purpose')!='TABLETOP_OBSERVE'
+                    or report.get('goal_j5_deg')!=a.observe_j5_deg
+                    or len(report.get('start_q_deg',[]))!=6
+                    or max(abs(math.degrees(v)-d) for v,d in zip(s.joints,report['start_q_deg']))>.15
+                    or gripper[0]!='width' or abs(gripper[1]-report.get('gripper_width_m',-1))>.001):
+                    raise ValueError('current observation pose/gripper differs from checked path')
+            if a.stage.startswith('restart-'):
+                if gripper[0]!='width':raise ValueError('width-mode gripper feedback required')
+                emit('RESTART_GRIPPER_GEOMETRY',dict(width_m=gripper[1]))
+            if a.execute and a.stage in ('restart-zero','restart-observe'):
+                report=json.loads(a.restart_plan.read_text())
+                if (report.get('valid') is not True or report.get('goal_q_deg')!=([90,0,0,0,0,0] if a.stage=='restart-observe' else [0]*6)
+                    or len(report.get('start_q_deg',[]))!=6
+                    or max(abs(math.degrees(v)-a) for v,a in zip(s.joints,report['start_q_deg']))>.15
+                    or abs(gripper[1]-report.get('gripper_width_m',-1))>.001):
+                    raise ValueError('current pose/gripper differs from checked restart path; replan before motion')
+            if a.stage=='tabletop-hover': pass
+            elif a.stage=='tabletop-observe': observe_start(s.joints)
+            elif a.stage.startswith('restart-'): restart_start(s.joints)
+            elif a.stage=='teach-observe': observe_recovery_start(s.joints)
+            elif a.stage in ('cal-pose','cal-view-return'):
+                calibration_start(s.joints)
+                if a.stage=='cal-view-return':
+                    proof=[json.loads(line) for line in a.visibility_stop_log.read_text().splitlines()]
+                    if not any(r.get('phase')=='CALIBRATION_VIEW_PAUSED_LAST_STATIONARY_TARGET_HELD' for r in proof) or any(r.get('phase')=='FAULT_STOP_CALL_RETURNED_PHYSICAL_STOP_UNVERIFIED' for r in proof):
+                        raise ValueError('visibility-only stop required, not a controller fault')
+                    previous=next(r['data'] for r in reversed(proof) if isinstance(r.get('data'),dict) and 'joints' in r['data'])
+                    if max(abs(a-b) for a,b in zip(s.joints+s.motors,tuple(previous['joints'])+tuple(previous['motors'])))>math.radians(.15):
+                        raise ValueError('current pose differs from recorded stationary visibility stop')
+                if a.expected_calibration_start_deg is not None and max(abs(math.degrees(s.joints[i])-v)
+                    for i,v in zip((3,4),a.expected_calibration_start_deg))>.25:
+                    raise ValueError('actual calibration start does not match reviewed previous waypoint')
+            else: near_home(s.joints)
+            emit('INITIAL_FRESH_STATE', s)
+            if not a.execute:
+                emit('READONLY_NO_CONTROL_SENT', {})
+                return 0
+            watchdog = DeadlineWatchdog(started=time.monotonic(),heartbeat_timeout=.5,call_timeout=.5)
+
+            class Port:
+                def __getattr__(self, name):
+                    if name=='tabletop_view_ready' and a.stage=='tabletop-hover':
+                        def tabletop_ready():
+                            import urllib.request
+                            watchdog.heartbeat()
+                            try:
+                                with urllib.request.urlopen('http://127.0.0.1:8766/api/status',timeout=.15) as response:
+                                    status=json.load(response)
+                                return status['error'] is None and status['frame_age_s'] is not None and status['frame_age_s']<.2
+                            except Exception:return False
+                        return tabletop_ready
+                    if name=='calibration_view_ready' and a.stage=='cal-pose':
+                        def view_ready():
+                            import urllib.request
+                            watchdog.heartbeat()
+                            try:
+                                with urllib.request.urlopen('http://127.0.0.1:8766/api/status',timeout=.15) as response:
+                                    status=json.load(response)
+                                return (status['error'] is None and status['frame_age_s'] is not None
+                                    and status['frame_age_s']<.2 and status['board']['found'] is True)
+                            except Exception:
+                                return False
+                        return view_ready
+                    if name not in ('reset','enable','set_speed_percent','set_motion_mode','move_j','set_standby'):
+                        raise AttributeError(name)
+                    def call(*args):
+                        watchdog.heartbeat()
+                        watchdog.begin(name)
+                        try:
+                            if name == 'set_standby':
+                                # No public standby helper in installed SDK.
+                                # Use its pinned official v188/v189 message
+                                # codec over the owned CAN socket, bounded send.
+                                # No mutation of SDK private mode cache.
+                                from pyAgxArm.protocols.can_protocol.drivers.piper.versions.v188.parser import Codec
+                                from pyAgxArm.protocols.can_protocol.msgs.piper.versions.v188.arm_mode_ctrl import ArmMsgModeCtrlV188
+                                msg = ArmMsgModeCtrlV188(ctrl_mode=0,move_mode=1,
+                                                        move_spd_rate_ctrl=a.speed_percent,mit_mode=0,
+                                                        residence_time=0,installation_pos=0)
+                                data = Codec().encode_151_mode_ctrl(msg)
+                                bus.send(can.Message(arbitration_id=0x151,
+                                                     data=data,is_extended_id=False),timeout=.1)
+                                return
+                            return getattr(arm,name)(*args)
+                        finally: watchdog.end()
+                    return call
+
+            def read(phase):
+                watchdog.heartbeat()
+                if watchdog.fault: raise RuntimeError(watchdog.fault)
+                if store.fault: raise RuntimeError(store.fault)
+                if arm.has_comm_error(): raise RuntimeError('SDK communication error')
+                if a.stage=='tabletop-hover':
+                    grip=store.view()[0].get(GRIPPER_ID)
+                    if grip is None or grip.values[0]!='width' or abs(grip.values[1]-hover['gripper_width_m'])>.002:
+                        raise RuntimeError('gripper geometry changed during no-contact hover')
+                return store.snapshot()
+
+            def watch():
+                while not stopped.wait(.02):
+                    fault = watchdog.poll()
+                    if fault: store.fail(fault)
+                    # Reset reinitialization has a bounded wait in BenchHome;
+                    # normal phases fail fast if even one required source stops.
+                    if controller is not None and controller.phase != 'reset':
+                        h = store.view()[1]
+                        if h['missing'] or h['stale']:
+                            store.fail('per-source feedback timeout: '+str(h))
+
+            policy = (BenchTabletopHover if a.stage=='tabletop-hover' else BenchTabletopObserve if a.stage=='tabletop-observe' else BenchRestart if a.stage.startswith('restart-') else BenchTeachRecovery if a.stage=='teach-observe' else
+                      BenchCalibrationWrist if a.stage in ('cal-pose','cal-view-return') else BenchJ1Turn if a.stage == 'j1-left' else BenchHome)
+            controller = policy(Port(),read,clock=time.monotonic,sleep=time.sleep,emit=emit,
+                                   speed_percent=a.speed_percent)
+            watcher = threading.Thread(target=watch,daemon=True)
+            watcher.start()
+            if a.stage=='tabletop-hover': controller.hover(hover,reverse=a.hover_return)
+            elif a.stage=='tabletop-observe': controller.observe(a.observe_j5_deg)
+            elif a.stage in ('prepare','restart-prepare'): controller.prepare()
+            elif a.stage=='restart-zero': controller.incremental_zero(max_steps=controller.step_limit)
+            elif a.stage=='restart-observe': controller.recover_observation()
+            elif a.stage == 'home': controller.home_and_hold()
+            elif a.stage == 'j1-left': controller.turn_left()
+            elif a.stage == 'cal-pose': controller.move_to(*a.calibration_target_deg)
+            elif a.stage == 'cal-view-return': controller.return_from_occlusion()
+            elif a.stage == 'teach-observe': controller.recover_observe()
+            else: controller.incremental_zero(max_steps=a.max_steps)
+            emit('FINISHED_LEFT_ENABLED_NO_DISABLE_OR_RESET', dict(stage=a.stage))
+            return 0
+        except BaseException as exc:
+            # Ordinary stationary deadlines retain position if fresh feedback
+            # verifies it. Faults/unknown motion still require a bounded stop;
+            # damping removes holding torque and requires physical support.
+            if controller is not None and controller.wrote and not sent_stop and not isinstance(exc,CalibrationObservationUnavailable):
+                sent_stop = True
+                try:
+                    held=retain_stationary_timeout(exc,read,Port(),clock=time.monotonic,
+                        sleep=time.sleep,emit=emit,target_from_snapshot=getattr(controller,'holding_target',None))
+                    if not held:
+                        print('故障停止：即将发送阻尼停止，可能下垂，需要防坠支撑。',flush=True)
+                        arm.electronic_emergency_stop()
+                        emit('FAULT_STOP_CALL_RETURNED_PHYSICAL_STOP_UNVERIFIED', {})
+                except Exception as stop_error:
+                    emit('FAULT_STOP_DELIVERY_UNCONFIRMED', repr(stop_error))
+            if isinstance(exc,CalibrationObservationUnavailable):
+                emit('TABLETOP_VIEW_PAUSED_LAST_STATIONARY_TARGET_HELD' if a.stage=='tabletop-hover'
+                    else 'CALIBRATION_VIEW_PAUSED_LAST_STATIONARY_TARGET_HELD',{})
+            emit('FAILED_NO_AUTOMATIC_RETRY', repr(exc))
+            return 2
+        finally:
+            stopped.set()
+            for thread in (reader,watcher):
+                if thread is not None: thread.join(.2)
+            if arm is not None: arm.disconnect()
+            if bus is not None and (reader is None or not reader.is_alive()): bus.shutdown()
+            with record_lock:
+                for raw in records: log.write(json.dumps(raw)+'\n')
+            log.flush()
+            lock.close()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

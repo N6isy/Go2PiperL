@@ -1,0 +1,9 @@
+.runtime_cache/
+captures/
+offline_example/
+!tests/
+!tests/**
+
+# Keep test sources, but never track Python runtime caches.
+tests/**/__pycache__/
+tests/**/*.pyc

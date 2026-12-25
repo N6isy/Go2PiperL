@@ -1,0 +1,18 @@
+# Go2 must boot on the marked footprint, facing the same direction.
+# This seeds localization; it is neither a return goal nor the final dock pose.
+fixed_boot_pose:
+  enabled: true
+  frame_id: map
+  x_m: 0.0213
+  y_m: 0.04045
+  yaw_deg: -3.0957
+  recorded_on: '2026-12-01'
+  validation: operator_aligned_stationary_scan_matching
+  pose_graph_sha256: 0b0befb55ea9fd4ecd77163463b3afc0611b411cf2f0ea92fcfa2ec0a6adc2da
+  pose_graph_data_sha256: 490f07e4b44646361f499fce499e6a82a43967f8bb7c96da8e6df1d3c49cfb6b
+  stationary_observation:
+    duration_s: 30.02
+    matched_pose_count: 74
+    x_span_m: 0.15637
+    y_span_m: 0.12592
+    yaw_span_deg: 3.73186

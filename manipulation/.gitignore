@@ -1,0 +1,61 @@
+# Codex session metadata
+# Keep module tests despite the parent repository's broad tests/ ignore rule.
+!**/tests/
+!**/tests/**
+
+/.agents/
+/.codex/
+
+# Local backups of retired documentation; not part of the distributed project.
+/.local_archive/
+
+# ROS 2 / CMake build products (including nested vendor workspaces)
+build/
+install/
+log/
+symlink_install_manifest.txt
+**/build/
+**/install/
+**/log/
+
+# Python products and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+*.blend1
+
+# Regenerable Blender interchange meshes used only while building the manual
+# mounting-calibration scene.
+/tools/calibration/go2_d1_mount/converted/
+
+# The simulator consumes the OBJ/MTL/PBR exports. Keep the much larger,
+# redundant authoring and interchange formats outside this code repository.
+/simulation/objects/**/*.blend
+!/simulation/objects/bowl/bowl_grasp_annotation.blend
+/simulation/objects/**/*.fbx
+/simulation/objects/**/*.glb
+/simulation/objects/**/*.stl
+
+# Regenerable simulation-to-perception domain-gap reports.
+/tools/validation/sim_perception_domain/artifacts/
+/runtime/perception_runtime_v1/.runtime_cache/
+/.drawio-tmp/
+
+# Generated host/site-specific deployment configuration.
+/src/d1_bringup/config/real_machine.local.yaml
+/src/d1_bringup/config/real_machine.effective.yaml
+
+# Local development-only dataset, training runs and paper-object fine-tuning.
+/paper_object_perception/
+
+# Local pointer to an unfinished four-boundary hardware calibration session.
+/validation/real_pregrasp_alignment/safe_region_calibration/.active_session

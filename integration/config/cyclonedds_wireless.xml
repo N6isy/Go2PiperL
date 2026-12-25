@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Discover through the board relay; application data uses unicast routes. -->
+<CycloneDDS><Domain Id="0">
+<General><Interfaces><NetworkInterface name="wlp4s0"/></Interfaces><AllowMulticast>spdp</AllowMulticast></General>
+<Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>120</MaxAutoParticipantIndex><Peers><Peer Address="192.168.123.117:17400"/><Peer Address="127.0.0.1"/></Peers></Discovery>
+</Domain></CycloneDDS>

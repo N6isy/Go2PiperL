@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "kind": "PIPER_L_GO2_TRANSPORT_QUALIFICATION",
+  "wired_stationary_verified": false,
+  "wireless_stationary_verified": false,
+  "link_loss_stop_verified": false,
+  "wireless_three_rounds_verified": false,
+  "evidence": [],
+  "lidar_issue": "Record wired/wireless using the same receiver and thresholds; preserve existing stream-loss stop protection."
+}

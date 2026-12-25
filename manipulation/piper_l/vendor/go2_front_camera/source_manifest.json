@@ -1,0 +1,5 @@
+{
+  "source": "integration/orin/go2_orin_rgbd_streamer.cpp",
+  "sha256": "30329839f3bbd1535868971a009f7f14476ed6e7ed557e13ac6f8f27e5778bab",
+  "adaptation": "exact --serial selection only; existing capture/format/protocol unchanged"
+}

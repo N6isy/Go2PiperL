@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "selection_policy": "explicit_target_locked_no_model_fallback",
+  "profiles": {
+    "yellow_cube": {
+      "model_file": "../runtime/perception_runtime_v1/weights/go2_real_unified_yolo11m_seg.pt",
+      "model_sha256": "ece6b372a0e7cdfa5d485a9defcaeb8da00941509b1789786d045e58f204280b",
+      "inference_image_size": 960,
+      "input_policy": "original_full_frame",
+      "evidence": "output/recognition_cause_isolation_20261111/cross_frame_comparison.json",
+      "qualification": "current_object_rgbd_replay_only_not_full_hardware_acceptance"
+    },
+    "bowl": {
+      "model_file": "../runtime/perception_runtime_v1/weights/go2_real_unified_yolo11m_seg.pt",
+      "model_sha256": "ece6b372a0e7cdfa5d485a9defcaeb8da00941509b1789786d045e58f204280b",
+      "inference_image_size": 640,
+      "input_policy": "original_full_frame",
+      "evidence": "output/bowl_view_consistency_20261113/native_size_diagnostic.json",
+      "qualification": "D1 effective checkpoint and inference parameter; recorded coarse/fine replay only, full physical bowl cycle unverified",
+      "inference_source": "../src/d1_manipulation/config/perception_adapter.yaml",
+      "inference_source_sha256": "178cb73a044e5e91671f5ef50b6c1d0c374b0e31ec4b9a8971316573e9827c9b"
+    },
+    "zucchini": {
+      "model_file": "../runtime/perception_runtime_v1/weights/go2_real_unified_yolo11m_seg.pt",
+      "model_sha256": "ece6b372a0e7cdfa5d485a9defcaeb8da00941509b1789786d045e58f204280b",
+      "inference_image_size": 960,
+      "input_policy": "original_full_frame",
+      "evidence": "output/recognition_cause_isolation_20261111/model_object_comparison.json",
+      "qualification": "current_object_rgbd_replay_only_not_full_hardware_acceptance"
+    }
+  }
+}

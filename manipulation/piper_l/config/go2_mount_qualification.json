@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "kind": "PIPER_L_GO2_INSTALLATION_QUALIFICATION",
+  "verified": false,
+  "reason": "New installation: Go2 body collision scene, mounting relation, stationary grasp, fault holding and payload walking not physically qualified.",
+  "evidence": [],
+  "preserve_sensor_calibration": "config/grasp_sensor_calibration.json",
+  "preserve_tcp": "config/tcp_nominal_stock.json",
+  "preserve_carry": "config/fixed_carry.json"
+}

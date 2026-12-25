@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- One passive probe only; index 24 reserves unicast discovery port 7458. -->
+<CycloneDDS><Domain Id="0">
+<General><Interfaces><NetworkInterface name="wlp4s0"/></Interfaces><AllowMulticast>false</AllowMulticast></General>
+<Discovery><ParticipantIndex>24</ParticipantIndex><Peers><Peer Address="192.168.123.117:17400"/></Peers></Discovery>
+</Domain></CycloneDDS>

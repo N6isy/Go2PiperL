@@ -1,0 +1,18 @@
+/**:
+  ros__parameters:
+    # Canonical arm-only STOWED pose. Keep this as the single runtime source
+    # shared by observation, pick and drop servers.
+    stowed_joint_positions: [0.0, -1.54, 1.55, 0.0, 0.0, 0.0]
+    stowed_tolerance_rad: 0.034906585
+    stowed_recovery_max_delta_rad: 0.785398163
+    stowed_recovery_duration_s: 8.0
+    stowed_recovery_timeout_s: 45.0
+
+d1_arm_task_state_manager:
+  ros__parameters:
+    # Recovery must use the collision-checked operator service, not a direct endpoint.
+    allow_startup_endpoint_recovery: false
+    initialization_timeout_s: 60.0
+    task_state_feedback_timeout_s: 1.0
+    startup_recovery_max_delta_rad: 0.785398163
+    startup_recovery_duration_s: 8.0

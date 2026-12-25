@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "calibration_date": "2026-10-24",
+  "status": "NUMERIC_FIT_AND_HELD_OUT_PASS",
+  "camera_serial": "233622079350",
+  "parent_frame": "link6",
+  "child_frame": "piper_l_camera_color_optical_frame",
+  "convention": "flange_from_camera_optical maps optical-frame coordinates in metres into the link6/flange frame",
+  "flange_from_camera_optical": [
+    [
+      0.03128761488092889,
+      0.9272785409176457,
+      0.37306245149675116,
+      -0.07408495135044904
+    ],
+    [
+      -0.999453238719064,
+      0.033017399889758034,
+      0.001753544553101226,
+      0.04025403030800738
+    ],
+    [
+      -0.01069152791021974,
+      -0.37291333961749507,
+      0.9278045766034565,
+      0.032050030095258225
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ],
+  "color_intrinsics": {
+    "fx": 913.1771240234375,
+    "fy": 912.5266723632812,
+    "cx": 633.9900512695312,
+    "cy": 377.5055236816406,
+    "width": 1280,
+    "height": 720
+  },
+  "color_distortion_model": "distortion.inverse_brown_conrady",
+  "color_distortion_coefficients": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "fit_samples": 9,
+  "held_out_samples": 3,
+  "held_out_max_residual_m": 0.0005319690384921222,
+  "held_out_max_rotation_deg": 0.1091116624001943,
+  "anchor_return_delta_m": 0.00039001274186067024,
+  "numeric_held_out_validation_passed": true,
+  "physical_point_accuracy_verified": false,
+  "hardware_execution_permitted": false,
+  "source_report": "output/hand_eye_20261024_board_reset/hand_eye_result.json",
+  "requires_rigid_unchanged_camera_mount": true
+}

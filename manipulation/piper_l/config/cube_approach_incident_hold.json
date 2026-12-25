@@ -1,0 +1,70 @@
+{
+  "motion_suspended": true,
+  "reason": "2026-11-05 J5 speed-feedback threshold triggered damped emergency stop and observed rapid droop. Stop handling has not been commissioned against this case.",
+  "evidence": "output/d1_approach45_20261105/incident_20261105.json",
+  "scope": "new cube-approach stage only; passive inspection and existing supported recovery are unaffected",
+  "resume_condition": "diagnose velocity behavior and validate a suitable stop/hold strategy before commissioning a new motion path",
+  "protected_descent_motion_suspended": true,
+  "protected_descent_reason": "Continuous descent is offline-tested, not hardware-qualified. Latest recovery command produced raw J2 controller jump -1.685deg with motor delta <0.06deg; do not replay full grasp until reference consistency is resolved.",
+  "latest_position_evidence": "output/continuous_cube_1793859855242/result.json",
+  "all_bench_motion_suspended": true,
+  "all_bench_motion_reason": "New reboot first target failed; operator reports no droop and has manually changed pose. No retry from old start; freshly read pose and support required.",
+  "contact_report_wall_s": 1793866351.3020887,
+  "latest_reference_check_evidence": "output/manual_review_20261105/manual_order_first_target_result.json",
+  "latest_continuous_recovery_evidence": "output/continuous_recovery_after_manual_20261105/result.json",
+  "latest_reboot_evidence": "output/grasp_retry_20261106/first_target_result.json",
+  "supervised_no_contact_task": {
+    "scene_cleared": true,
+    "recovery_evidence_reviewed": true,
+    "confirmed_wall_s": 1793929812.957888,
+    "reason": "Operator explicitly reconfirmed continuous attendance, clear workspace and fall restraint, and requested execution after verified top observation. No-contact approach/FINETUNE only; no descent, gripping, reset or enable.",
+    "recovery_evidence": "output/grasp_retry_20261106/continuous_recovery.jsonl"
+  },
+  "supervised_first_contact_session": {
+    "operator_confirmed": true,
+    "scope": "first_contact_no_lift_no_release",
+    "confirmed_wall_s": 1793931630.9316492,
+    "operator_confirmation": "\u6761\u4ef6\u6ee1\u8db3\uff0c\u5141\u8bb8\u77ed\u6d4b\u901a\u8fc7\u540e\u5939\u53d6\u4fdd\u6301",
+    "boot_id": "a2d31f9d-2b52-4254-802a-83c61e978ada",
+    "stop_test_log": "output/local_table_20261106/moving_stop_verify.jsonl",
+    "stop_test_sha256": "82af9e49bea6f2368eb9fa3afe873758fb217baa4f9721538b3c048344fbd37e",
+    "consumed_marker": "output/local_table_20261106/first_contact_consumed.json",
+    "control_sha256": {
+      "piper_l_task/trajectory_stream.py": "2a714fe89690e28093f78aa653de901f5756c985d3574047b00ca71c388785d0",
+      "piper_l_task/bench_tabletop_hover.py": "692969f9dec07718d0336e023240b81264ac91ab36d0a0aebf5dfd7191f064fd",
+      "piper_l_task/bench_tabletop_descent.py": "008b2bcdf3fdd44f1e4af380fd90fc803c45d4c16f3d80340d60db2657486cb3",
+      "piper_l_task/bench_failure.py": "809611d104c2a22c10982cb1a92475e3e8d32a39af52d51eb9b31ba61cb9daba",
+      "piper_l_task/speed_stop_review.py": "2b71aba4311b7d0ec12e11fec689a1f7c2b225815b3f168827c2b9286330f8e4",
+      "piper_l_task/bench_protected_grasp.py": "974921241a4246212e12edaf9d9a6189dd4cf852e59d1b03faaaf1d8c72122db",
+      "piper_l_task/cube_gripper.py": "7dff29668ecf64645b19accd7e1d6cee421792a2eba2b50aab2994f88d3ca019",
+      "piper_l_task/near_zero_feedback.py": "1e718e20ecb2b7e8ead2e8a50a18f5f35715946d4afee4969fc601e8b6cbff96",
+      "piper_l_task/protected_grasp.py": "215461d717bc416f9dde35c39ac03483fed194487cf15461103dd12cfbc80827",
+      "piper_l_task/first_contact_session.py": "f00d1af6b910174a2d6c9318eccd83ba81ee4e8a0b9a65e00b4a6733505c4d82",
+      "piper_l_task/motion_latch.py": "a514c14007894ab800ea27899d692da51fd129dc4b093bb431029849f10ff78c",
+      "tools/run_bench_home.py": "f30f93a196c8d928f182d73b27dc4a9916b8253ae0a51f3d897c7dc8f8e22c2c"
+    }
+  },
+  "supervised_carry_return_session": {
+    "operator_confirmed": true,
+    "physical_contact_confirmed": true,
+    "operator_request": "\u4e0d\u662f\u5c0f\u5e45\u62ac\u5347\uff0c\u50cfD1\u6d41\u7a0b\uff0c\u5939\u4f4f\u65b9\u5757\u540e\u6536\u56de\u5230\u56de\u6536\u59ff\u6001\uff0c\u7136\u540e\u8fd4\u56de\u653e\u56de\uff1b\u672c\u6b21\u5939\u6df1\u4e0d\u53d8",
+    "physical_confirmation": "\u7528\u6237\u4fa7\u9762\u7167\u7247\u53ca\u6587\u5b57\u786e\u8ba4\uff1a\u4e24\u6307\u786e\u5b9e\u5939\u4f4f\u65b9\u5757\u4fa7\u9762\u3001\u5939\u6307\u672a\u62b5\u684c",
+    "scope": "held_cube_carry_return_release",
+    "confirmed_wall_s": 1793932306.5539825,
+    "boot_id": "a2d31f9d-2b52-4254-802a-83c61e978ada",
+    "contact_log": "output/local_table_20261106/first_contact_execute.jsonl",
+    "contact_log_sha256": "a265f055d16faf727ef66a5cca7492af490958f7a011d709be04f9c92335bcbd",
+    "consumed_marker": "output/carry_return_20261106/consumed.json",
+    "control_sha256": {
+      "piper_l_task/bench_carry_return.py": "656cd2a825c1896af471f8fac9a20379ae80efd1d45ecb85d1ce30a83205d080",
+      "piper_l_task/carry_session.py": "737b73451e1dc69a53109ea8c277f8ffea8f01611d76d02d28ff059b0386ab63",
+      "piper_l_task/trajectory_stream.py": "2a714fe89690e28093f78aa653de901f5756c985d3574047b00ca71c388785d0",
+      "piper_l_task/bench_failure.py": "809611d104c2a22c10982cb1a92475e3e8d32a39af52d51eb9b31ba61cb9daba",
+      "piper_l_task/speed_stop_review.py": "2b71aba4311b7d0ec12e11fec689a1f7c2b225815b3f168827c2b9286330f8e4",
+      "piper_l_task/near_zero_feedback.py": "1e718e20ecb2b7e8ead2e8a50a18f5f35715946d4afee4969fc601e8b6cbff96",
+      "piper_l_task/cube_gripper.py": "7dff29668ecf64645b19accd7e1d6cee421792a2eba2b50aab2994f88d3ca019",
+      "piper_l_task/motion_latch.py": "a311b496573671b9b6c9f492e0790c250ff2e579929ef6233203ef6fc03a62ca",
+      "tools/run_bench_home.py": "b472efd47fcc3a6c96672ffeb66beb40582a2bc6ea143a15a15b015dbd5deb8e"
+    }
+  }
+}

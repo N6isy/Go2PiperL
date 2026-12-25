@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "description": "Offline state-machine fixture; coordinates are not measured, reachable or collision-validated",
+  "discovery_order": [
+    {"class_name": "zucchini", "frame": "piper_l_base", "surface_center_m": [0.28, -0.26, 0.08], "axis": [1, 0, 0], "width_m": 0.04},
+    {"class_name": "bowl", "frame": "piper_l_base", "surface_center_m": [0.28, -0.26, 0.08], "axis": [1, 0, 0], "width_m": 0.12, "radius_m": 0.06, "rim_thickness_m": 0.004},
+    {"class_name": "yellow_cube", "frame": "piper_l_base", "surface_center_m": [0.28, -0.26, 0.08], "axis": [1, 0, 0], "width_m": 0.05}
+  ],
+  "release_pose": [[-1, 0, 0, 0.35], [0, 1, 0, 0], [0, 0, -1, 0.15], [0, 0, 0, 1]]
+}

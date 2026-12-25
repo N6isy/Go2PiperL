@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "overrides": {
+    "zucchini": {
+      "max_total_m": 0.030
+    }
+  }
+}

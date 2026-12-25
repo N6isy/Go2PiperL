@@ -1,0 +1,20 @@
+{
+  "source": "manipulation/tools/calibration/go2_d1_mount/go2_manipulation_posture.yaml",
+  "source_sha256": "e96614a4c67aa42fa692291be915fc4a0c9facb7c9e0bf65608d46dbd3ee4f82",
+  "body_model": "same Go2 nominal whole-mesh bounds; not D1 arm geometry",
+  "body_bounds_go2_base_m": {
+    "min": [
+      -0.421484,
+      -0.169127,
+      -0.166287
+    ],
+    "max": [
+      0.331958,
+      0.169127,
+      0.088834
+    ]
+  },
+  "reference_plate_z_in_go2_base_m": 0.057961769402,
+  "nominal_model_padding_m": 0.03,
+  "reference_type": "nominal CAD; use conservative envelope, no physical acceptance claimed"
+}

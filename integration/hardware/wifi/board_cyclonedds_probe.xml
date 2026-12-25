@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Foxy diagnostic only, bind exclusively to the internal wired interface. -->
+<CycloneDDS><Domain><General><NetworkInterfaceAddress>eth0</NetworkInterfaceAddress><AllowMulticast>true</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex></Discovery></Domain></CycloneDDS>

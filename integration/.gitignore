@@ -1,0 +1,9 @@
+/build/
+/install/
+/log/
+/output/
+
+# Integration regression tests are source, not runtime output. The repository
+# default ignores directories named tests; retain this module's Python tests.
+!/tests/
+!/tests/*.py

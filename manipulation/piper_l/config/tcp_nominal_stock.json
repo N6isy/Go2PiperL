@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "status": "FACTORY_GEOMETRY_WITH_APPROXIMATE_USER_AXIAL_CHECK",
+  "arm_type": "piper_l",
+  "effector_type": "agx_gripper",
+  "parent_frame": "link6",
+  "child_frame": "task_tcp",
+  "units": "m_rad",
+  "flange_from_tcp": [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.1425],
+    [0.0, 0.0, 0.0, 1.0]
+  ],
+  "definition": "Midpoint of the two stock distal inner finger reference origins; +Y closing, +Z approach",
+  "derivation_m": {"mount_plate": 0.0045, "finger_reference": 0.138},
+  "source_model": "vendor/piper_l_with_gripper_description.xacro",
+  "source_manual": "ros_ws/src/agx_arm_ros/docs/tcp_offset/TCP_OFFSET.md",
+  "physical_length_verified": true,
+  "physical_length_check": {"method": "user ruler approximate axial length", "reported_mm": 142.5, "stock_fingers_confirmed": true, "date": "2026-10-24", "precision_tcp_calibration": false},
+  "physical_tcp_verified": false,
+  "hardware_execution_permitted": false
+}

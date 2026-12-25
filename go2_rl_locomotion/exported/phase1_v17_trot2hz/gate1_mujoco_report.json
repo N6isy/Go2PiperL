@@ -1,0 +1,84 @@
+{
+  "mode": "gate1_full_benchmark",
+  "physics": {
+    "mujoco_total_mass_kg": 22.99355,
+    "mujoco_com_in_base_m": [
+      0.006249,
+      0.001345,
+      0.060279
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario": "stand_still_10s",
+      "cmd": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "duration_s": 10.0,
+      "fell": false,
+      "max_xy_drift_m": 0.00254,
+      "travel_dist_m": 0.0012,
+      "yaw_err_deg": 0.017,
+      "yaw_deg_per_m": 0.068,
+      "min_feet_in_contact": 4,
+      "feet_lifted_ticks": 0,
+      "front_legs_torque_rms_nm": 5.993,
+      "rear_legs_torque_rms_nm": 3.953,
+      "rear_hip_thigh_rms_nm": 0.869,
+      "rear_to_front_torque_ratio": 0.66,
+      "action_rate_rms": 0.0003
+    },
+    {
+      "scenario": "forward_straight_6s",
+      "cmd": [
+        0.4,
+        0.0,
+        0.0
+      ],
+      "duration_s": 6.0,
+      "fell": false,
+      "max_xy_drift_m": 1.85027,
+      "travel_dist_m": 1.8503,
+      "yaw_err_deg": 1.739,
+      "yaw_deg_per_m": 0.94,
+      "min_feet_in_contact": 0,
+      "feet_lifted_ticks": 233,
+      "front_legs_torque_rms_nm": 8.303,
+      "rear_legs_torque_rms_nm": 4.909,
+      "rear_hip_thigh_rms_nm": 1.39,
+      "rear_to_front_torque_ratio": 0.591,
+      "action_rate_rms": 0.232
+    },
+    {
+      "scenario": "reverse_straight_6s",
+      "cmd": [
+        -0.3,
+        0.0,
+        0.0
+      ],
+      "duration_s": 6.0,
+      "fell": false,
+      "max_xy_drift_m": 1.32439,
+      "travel_dist_m": 1.3244,
+      "yaw_err_deg": 1.011,
+      "yaw_deg_per_m": 0.763,
+      "min_feet_in_contact": 0,
+      "feet_lifted_ticks": 121,
+      "front_legs_torque_rms_nm": 7.661,
+      "rear_legs_torque_rms_nm": 5.197,
+      "rear_hip_thigh_rms_nm": 3.629,
+      "rear_to_front_torque_ratio": 0.678,
+      "action_rate_rms": 0.1836
+    }
+  ],
+  "gate1_checks": {
+    "no_fall": true,
+    "stand_drift_lt_1cm": true,
+    "stand_zero_stepping": true,
+    "forward_yaw_lt_2deg_per_m": true,
+    "reverse_yaw_lt_2deg_per_m": true
+  },
+  "passed": true
+}

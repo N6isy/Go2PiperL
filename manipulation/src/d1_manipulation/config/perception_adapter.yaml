@@ -1,0 +1,61 @@
+d1_detect_target:
+  ros__parameters:
+    service_name: /arm/perception/detect_target
+    cube_estimation_service_name: /arm/perception/estimate_cube
+    zucchini_estimation_service_name: /arm/perception/estimate_zucchini
+    bowl_estimation_service_name: /arm/perception/estimate_bowl
+    held_object_verification_service_name: /arm/perception/verify_held_object
+    color_topic: /wrist_camera/color/image_raw
+    aligned_depth_topic: /wrist_camera/aligned_depth_to_color/image_raw
+    aligned_camera_info_topic: /wrist_camera/aligned_depth_to_color/camera_info
+    planning_frame: base_link
+    gravity_frame: world
+    profile: arm
+    inference_cpu_threads: 2
+    inference_image_size: 640
+    inference_timeout_s: 20.0
+    # USB2/expanded-port operation can transiently stretch aligned-depth gaps
+    # close to one second while CPU inference is active. Keep the request
+    # bounded, but allow a complete post-motion RGB-D pair to arrive.
+    fresh_frame_timeout_s: 5.0
+    tf_timeout_s: 1.0
+    # Primary timestamp gate. This remains strict even though the 6 Hz D435I
+    # can publish a stable one-frame sensor timestamp phase offset.
+    sync_tolerance_s: 0.05
+    # Forced RealSense driver sync is unstable when two D435I devices share the
+    # Go2 USB2 uplink. At a settled perception pose, permit a phase pair only
+    # after two consecutive frame pairs agree in signed offset and arrive close
+    # together in this process.
+    phase_pairing_enabled: true
+    phase_pairing_tolerance_s: 0.20
+    phase_pairing_arrival_tolerance_s: 0.10
+    phase_pairing_min_pairs: 2
+    phase_pairing_consistency_s: 0.025
+    allowed_target_classes: [yellow_cube, zucchini, bowl]
+    minimum_target_confidence: 0.70
+    max_optical_center_mask_distance_px: 200.0
+    depth_scale_m_per_unit: 0.001
+    enable_debug_outputs: false
+    debug_overlay_topic: /arm/perception/debug/overlay
+    cube_debug_overlay_topic: /arm/perception/debug/cube_geometry
+    zucchini_debug_overlay_topic: /arm/perception/debug/zucchini_geometry
+    bowl_debug_overlay_topic: /arm/perception/debug/bowl_geometry
+    ground_ransac_distance_m: 0.008
+    ground_normal_tolerance_deg: 15.0
+    ground_ransac_iterations: 160
+    ground_max_points: 12000
+    cube_half_size_m: 0.025
+    cube_finetune_top_height_tolerance_m: 0.012
+    cube_finetune_min_color_area_px: 500
+    cube_finetune_min_top_area_px: 200
+    zucchini_coarse_plane_height_m: 0.010
+    zucchini_center_height_m: 0.01656
+    zucchini_debug_directory: /tmp/d1_zucchini_debug_latest
+    held_verify_frames: 3
+    held_verify_roi_radius_px: 140
+    held_verify_min_area_px: 500
+    yellow_hsv_lower: [18, 70, 60]
+    yellow_hsv_upper: [40, 255, 255]
+    green_hsv_lower: [35, 45, 25]
+    green_hsv_upper: [95, 255, 255]
+    held_verify_green_min_area_px: 500

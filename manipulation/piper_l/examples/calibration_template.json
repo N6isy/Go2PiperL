@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "units": "m_rad",
+  "kind": "hand_eye",
+  "base_from_flange": [],
+  "camera_optical_from_board": [],
+  "notes": "Eye-in-hand only. Fill >=8 synchronized poses with diverse rotations. Board and Go2 base stay fixed. Empty template intentionally fails. Reserve separate held-out samples. Never use D1 transforms."
+}

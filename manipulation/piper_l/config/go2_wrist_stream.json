@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "source": "PiPER-L desktop successful calibration image modes; USB2-supported6fps",
+  "serial": "233622079350",
+  "color_width": 1280,
+  "color_height": 720,
+  "depth_width": 848,
+  "depth_height": 480,
+  "fps": 6,
+  "warmup_frames": 20
+}

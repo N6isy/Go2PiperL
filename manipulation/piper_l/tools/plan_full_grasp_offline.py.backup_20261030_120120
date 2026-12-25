@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""One command for OFFLINE full pick/lift/return proposal; never controls hardware.
+
+Reads the latest SUCCESSFUL first-descent hold log for qstart (not the stale
+fine4 pre-descent sample), reuses the registered nominal PiPER-L model, writes
+one immutable report or a machine-readable failure. No CAN/USB/SDK access.
+"""
+import argparse,hashlib,json,math,sys
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from piper_l_task.model import PiperLModel
+from piper_l_task.full_grasp_offline import build_proposal
+
+
+def successful_hold(path):
+    found=None; finished=False; failed=False; wrote=0
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip(): continue
+        row=json.loads(line)
+        if row.get('phase')=='TABLETOP_FIRST_DESCENT_10MM_HELD': found=row['data']
+        if row.get('phase')=='FINISHED_LEFT_ENABLED_NO_DISABLE_OR_RESET':
+            finished=row.get('data',{}).get('stage')=='tabletop-descent'
+        if row.get('phase')=='FAILED_NO_AUTOMATIC_RETRY': failed=True
+        if row.get('phase')=='command' and row.get('data',{}).get('api')=='move_j':wrote+=1
+    if not found or not finished or failed or wrote!=5:
+        raise ValueError('execution log is not a successful five-command 10mm descent')
+    if found['status']!=0 or found['ctrl']!=1 or found['mode']!=1 or found['enabled']!=[True]*6:
+        raise ValueError('last logged controller/enable state is abnormal')
+    if len(found.get('q_deg',[]))!=6 or not all(math.isfinite(v) for v in found['q_deg']):
+        raise ValueError('missing finite joint pose')
+    return [math.radians(v) for v in found['q_deg']],found
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--descent-log',type=Path,required=True)
+    p.add_argument('--descent-candidate',type=Path,required=True)
+    p.add_argument('--object-report',type=Path,required=True)
+    p.add_argument('--output',type=Path,required=True)
+    a=p.parse_args()
+    out=a.output.resolve()
+    if out.exists():raise FileExistsError(out)
+    log=a.descent_log.resolve(strict=True)
+    c=a.descent_candidate.resolve(strict=True)
+    r=a.object_report.resolve(strict=True)
+    q,feedback=successful_hold(log)
+    candidate=json.loads(c.read_text())
+    report=json.loads(r.read_text())
+    tcp_path=ROOT/'config/tcp_nominal_stock.json'
+    tcp=json.loads(tcp_path.read_text())
+    if candidate.get('kind')!='TABLETOP_DESCENT_OFFLINE_CANDIDATE':
+        raise ValueError('wrong earlier descent source')
+    if report.get('target_class')!='yellow_cube' or report.get('status')!='GEOMETRY_PROPOSAL_ONLY':
+        raise ValueError('wrong target or geometry input')
+    if max(abs(math.degrees(x-y)) for x,y in zip(q,candidate['goal_joints_rad']))>.15:
+        raise ValueError('last hold differs from previous reviewed 10mm descent goal')
+    if report['object_geometry']['surface_center_m']!=candidate['cube_top_base_m']:
+        raise ValueError('object report changed since first descent')
+    model=PiperLModel(flange_from_tcp=tcp['flange_from_tcp'])
+    top=report['object_geometry']['surface_center_m']
+    n=report['table']['normal']
+    result=build_proposal(model,q,top,n,
+        cube_width_m=report['object_geometry']['width_m'],
+        initial_opening_m=candidate['gripper_width_m'])
+    sources=(log,c,r,tcp_path)
+    if any(not f.is_relative_to(ROOT) for f in sources):
+        raise ValueError('full grasp sources must be inside the reviewed project root')
+    result.update(source_files_sha256={str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest()
+        for f in sources},
+        expected_last_hold_q_deg=feedback['q_deg'],
+        reasoning='Motion phases are OFFLINE PROPOSALS, contact/force/ACM and live gripper enable are not verified')
+    out.parent.mkdir(parents=True,exist_ok=True)
+    with out.open('x',encoding='utf-8') as f:
+        json.dump(result,f,indent=2,ensure_ascii=False)
+        f.write('\n')
+    print(json.dumps(dict(status='FULL_GRASP_OFFLINE_PROPOSAL_ONLY',
+        output=str(out),stage_count=result['stage_count'],
+        arm_command_count=result['command_count'],hardware_control_sent=False,
+        hardware_execution_permitted=False),ensure_ascii=False,indent=2))
+
+if __name__=='__main__':main()

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "chessboard",
+  "name": "user_paper_8x6_squares_34mm",
+  "square_columns": 8,
+  "square_rows": 6,
+  "inner_columns": 7,
+  "inner_rows": 5,
+  "square_m": 0.034,
+  "dimension_source": "user reports 8x6 black-white squares, each 3.4cm",
+  "support_height_above_table_m": null,
+  "requires_flat_rigid_support": true,
+  "physical_dimension_independently_verified": false,
+  "calibration_installed": false
+}

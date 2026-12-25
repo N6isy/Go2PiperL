@@ -1,0 +1,12 @@
+<!-- Quadruped return/patrol BT: replan only every 0.50 m of real translation so
+     stationary in-place heading alignment is never interrupted by 1 Hz replans. -->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <PipelineSequence name="QuadrupedBoundedNavigate">
+      <DistanceController distance="0.50" global_frame="map" robot_base_frame="base">
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+      </DistanceController>
+      <FollowPath path="{path}" controller_id="FollowPath"/>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

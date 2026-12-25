@@ -1,0 +1,104 @@
+# Unitree Go2 EDU + 背负 PiPER-L 物理质量/质心标定配置表（基于 7 张真机高清实拍图与钢尺标定）
+# 说明：
+#   calibration_mode = "component_sum"：无需体重秤，直接根据 Go2 EDU 官方全连杆 (16.087 kg) +
+#   PiPER-L 带夹爪官方全连杆 (4.717 kg) + 真机实拍确认的 6 项车载刚体组件（精确三维位置与标称质量）
+#   正向合成整机总质量、三维质心 (x_CoM, y_CoM, z_CoM) 与高质心转动惯量张量。
+
+schema_version: 2
+calibration_mode: "component_sum"   # 可选: "component_sum" (免称重组件物理合成) 或 "weighing" (体重秤反算)
+operator_verified: true             # 操作员已确认叠层高度 ~3.8 cm 并批准 Gate 0 通过
+
+# 机械臂行走工作基准位（度）：与 fixed_carry.json 保持一致；照片中断电自然停放位为 [0, 0, 0, 0, 0, 0]
+stowed_arm_pose_deg: [0.0, 61.0, -6.0, 0.0, -50.0, 0.0]
+poweroff_zero_arm_pose_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+nominal_stand_leg_q_rad:
+  - -0.10   # FR_hip_joint
+  -  0.80   # FR_thigh_joint
+  - -1.50   # FR_calf_joint
+  -  0.10   # FL_hip_joint
+  -  0.80   # FL_thigh_joint
+  - -1.50   # FL_calf_joint
+  - -0.10   # RR_hip_joint
+  -  1.00   # RR_thigh_joint
+  - -1.50   # RR_calf_joint
+  -  0.10   # RL_hip_joint
+  -  1.00   # RL_thigh_joint
+  - -1.50   # RL_calf_joint
+
+# ==================== 1. 钢尺核心几何基准（Go2 base 坐标系） ====================
+# 原点：四髋对称中心（狗头浅灰壳前端 nose_tip_x = +340.0 mm，浅灰躯干顶面 body_top_z = +58.0 mm）
+# +X 朝狗头正前，+Y 朝狗身左侧（图1/2/3有空开和银色散热器的一侧），+Z 垂直向上
+reference_landmarks_mm:
+  nose_tip_x_mm: 340.0
+  back_shell_top_z_mm: 58.0
+
+arm_mount_extrinsics:
+  # 实测确认：狗头前端 -> PiPER-L 底座圆心 ≈ 340 mm（即 x = 0.0 mm），左右居中（y = 0.0 mm）
+  nose_to_arm_center_mm: 340.0
+  arm_center_y_mm: 0.0
+  # 从浅灰色狗身顶沿（深灰5孔Orin底座下缝）到 2mm 金属安装板上表面的总叠层高度：
+  # 照片微距比例尺估算：深灰Orin壳(~20mm) + 银色顶板(~9mm) + 黄铜六角柱(~7mm) + 不锈钢平板(2mm) ≈ 38.0 mm
+  back_top_to_arm_base_dz_mm: 38.0
+  arm_yaw_deg: 0.0
+
+# ==================== 2. 真机实拍确认的全部车载刚体组件（精确非对称分布） ====================
+attachments:
+  # (1) 正下方：Unitree 原厂深灰高算力扩展坞（Orin NX + 顶部银色转接铝板 + 尾部斜插 USB Wi-Fi 网卡）
+  orin_nx_dock:
+    mass_kg: 0.68
+    dimensions_xyz_m: [0.220, 0.130, 0.029]
+    center_in_go2_base_m: [-0.015, 0.000, 0.0725]
+
+  # (2) 中层：240x160x2mm 多孔金属安装平板 + 4~6 颗黄铜六角支撑柱与紧固螺栓
+  mount_plate_and_spacers:
+    mass_kg: 0.42
+    dimensions_xyz_m: [0.240, 0.160, 0.008]
+    center_in_go2_base_m: [0.000, 0.000, 0.092]
+
+  # (3) 左前方（+X, +Y）：银色多鳍片全铝灌封 DC-DC 降压稳压器（图1/2/3，右前侧完全空置 -> 产生左前偏心）
+  left_front_dcdc_converter:
+    mass_kg: 0.31
+    dimensions_xyz_m: [0.074, 0.074, 0.032]
+    center_in_go2_base_m: [0.082, 0.034, 0.112]
+
+  # (4) 左后方（-X, +Y）：白色施耐德 2P 直流空开 (Schneider iC65DC) + 侧绑黑色 AgileX USB-CAN 与电源母线
+  #     半悬挑于 160mm 平板左边缘外侧（y ≈ +0.068 m），是横向偏左 y_CoM > 0（倒车左偏航）的主导来源
+  power_breaker_box:
+    mass_kg: 0.32
+    dimensions_xyz_m: [0.085, 0.045, 0.065]
+    center_in_go2_base_m: [-0.075, 0.068, 0.118]
+
+  # (5) 正后方略偏右：深灰色长条形 USB 3.0 Hub 集线器 + 机械臂航空插头与线束盘
+  rear_usb_hub_and_harness:
+    mass_kg: 0.13
+    dimensions_xyz_m: [0.110, 0.035, 0.022]
+    center_in_go2_base_m: [-0.095, -0.018, 0.108]
+
+  # (6) 狗头最前端：白色 RealSense D435i 前视相机 + 黑色金属 L 型俯仰支架
+  front_d435i_with_bracket:
+    mass_kg: 0.14
+    dimensions_xyz_m: [0.035, 0.100, 0.038]
+    center_in_go2_base_m: [0.335, 0.000, 0.055]
+
+  # (7) 机械臂末端：白色 RealSense D435i 腕部相机 + 黑色高架支架（挂载于 piper_flange_link）
+  wrist_d435i_with_bracket:
+    mass_kg: 0.19
+    dimensions_xyz_m: [0.045, 0.100, 0.045]
+    center_in_arm_flange_m: [-0.062, 0.006, 0.036]
+
+# ==================== 3. 可选：若有体重秤读数可切回 weighing 模式覆盖 ====================
+measured_weighing:
+  person_only_kg: null
+  person_with_robot_kg: null
+  total_mass_kg: 22.99
+  front_legs_kg: 11.30
+  rear_legs_kg: 11.69
+  wheelbase_L_mm: 398.0
+  front_foot_from_front_hip_mm: -11.8
+  left_legs_kg: 11.66
+  right_legs_kg: 11.33
+  track_width_W_mm: 306.0
+  weighing_leg_q_rad: null
+  weighing_body_pitch_deg: 0.0
+  weighing_body_roll_deg: 0.0

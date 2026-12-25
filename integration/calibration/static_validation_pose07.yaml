@@ -1,0 +1,12 @@
+schema_version: 1
+validation_id: checkerboard_pose07_static_chain
+frame_id: base_link
+source_pose: captures/20260910_dual_d435_recalibration/pose07
+front_camera_center_optical_xyz_m: [0.042642495135, -0.041931830417, 0.347188731380]
+wrist_camera_center_optical_xyz_m: [0.024626586186, -0.049686943047, 0.783370265229]
+center_via_front_in_base_xyz_m: [0.711651570256, -0.005669096898, -0.001830985997]
+center_via_wrist_in_base_xyz_m: [0.709893402800, -0.008119890028, -0.011062097906]
+chain_delta_m: 0.009711383364
+acceptance_limit_m: 0.025
+passed: true
+

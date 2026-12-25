@@ -1,0 +1,1095 @@
+#!/usr/bin/env python3
+"""RL 运控后端 (v19) 统一短距底盘与视觉精停控制器（仅发 /cmd_vel，零 SportMode 依赖）。
+
+提供 5 种模式，完全对齐原厂接口与退出码约定：
+1. back-off    : odom 闭环温和直退（离篮沿/安全脱困）；
+2. scan360     : 步进原地偏航 + 静止采样前视开放词汇检测流；
+3. approach    : 复用 go2_look_move_object 规划逻辑的地面物体视觉精靠近 + 终段前推；
+4. face-basket : 基于 map->base TF 朝向篮心的原地预对准（Nav2 发车前）；
+5. dock-basket : 复用 YellowBasketDetector 与 go2_look_move_dock 规划逻辑的黄篮视觉精停。
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+from typing import Any
+
+import numpy as np
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from face_basket_in_place import (  # noqa: E402
+    compute_target_yaw_to_basket,
+    load_basket_zone_from_yaml,
+    yaw_from_quaternion,
+)
+from go2_look_move_dock import (  # noqa: E402
+    LookMoveConfig,
+    TargetMeasurement,
+    aggregate_static_measurements,
+    compute_final_blind_advance_m,
+    plan_next_look_move_action,
+)
+from go2_look_move_object import (  # noqa: E402
+    ObjectApproachConfig,
+    ObjectMeasurement,
+    aggregate_object_measurements,
+    atomic_write_json,
+    compute_object_final_advance_m,
+    plan_next_object_action,
+    read_detector_state,
+)
+from go2_piper_chassis_control import (  # noqa: E402
+    clamp,
+    compute_projected_forward_m,
+    normalize_angle_rad,
+)
+from patrol_waypoint_runner import (  # noqa: E402
+    PatrolSiteConfig,
+    distance_to_polygon_m,
+    is_target_allowed_in_map,
+    load_patrol_site_config,
+)
+
+DEFAULT_RL_STATE_PATH = Path("/tmp/go2_rl_bridge_state.json")
+DEFAULT_MISSION_YAML = SCRIPT_DIR / "config" / "real_mission.local.yaml"
+
+
+@dataclass(frozen=True, slots=True)
+class RlServoProfile:
+    """Gate 1B 实测标定参数（高于 v19 有效迈步门槛并补偿归零过冲）。"""
+    forward_speed_mps: float = 0.24
+    forward_short_speed_mps: float = 0.21
+    forward_stop_lead_m: float = 0.055
+    reverse_speed_mps: float = 0.22
+    reverse_stop_lead_m: float = 0.025
+    turn_speed_rps: float = 0.36
+    turn_small_speed_rps: float = 0.28
+    turn_stop_lead_deg: float = 3.0
+    heading_hold_kp: float = 1.2
+    heading_hold_max_wz: float = 0.22
+
+
+def read_rl_bridge_state(path: Path | None = None) -> dict[str, Any] | None:
+    p = path or Path(os.environ.get("GO2_RL_BRIDGE_STATE_FILE", str(DEFAULT_RL_STATE_PATH)))
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def is_rl_active_fresh(
+    state: dict[str, Any] | None,
+    now_wall: float,
+    *,
+    max_age_s: float = 0.60,
+) -> bool:
+    if not isinstance(state, dict) or not state.get("tel_fresh", False):
+        return False
+    try:
+        wall_ts = float(state["wall_ts"])
+        fsm = int(state["fsm"])
+    except Exception:
+        return False
+    if not math.isfinite(wall_ts):
+        return False
+    return (0.0 <= float(now_wall) - wall_ts <= float(max_age_s)) and fsm == 2
+
+
+def is_rl_stationary(
+    state: dict[str, Any] | None,
+    now_wall: float,
+    *,
+    max_age_s: float = 0.55,
+    max_linear_mps: float = 0.06,
+    max_yaw_rps: float = 0.10,
+) -> bool:
+    if not isinstance(state, dict) or not state.get("tel_fresh", False):
+        return False
+    try:
+        wall_ts = float(state["wall_ts"])
+        vx = float(state.get("odom_vx", 0.0))
+        vy = float(state.get("odom_vy", 0.0))
+        wz = float(state.get("yaw_rate_rps", 0.0))
+    except Exception:
+        return False
+    if not all(math.isfinite(v) for v in (wall_ts, vx, vy, wz)):
+        return False
+    if not (0.0 <= float(now_wall) - wall_ts <= float(max_age_s)):
+        return False
+    return math.hypot(vx, vy) <= float(max_linear_mps) and abs(wz) <= float(max_yaw_rps)
+
+
+def compute_rl_forward_step(
+    progressed_m: float,
+    target_m: float,
+    yaw_err_rad: float,
+    profile: RlServoProfile = RlServoProfile(),
+) -> tuple[bool, float, float]:
+    """前向闭环单步速度：低于实测提前量即归零刹停，小步距按比例留余量。"""
+    target_m = max(0.0, float(target_m))
+    if target_m <= 0.015:
+        return True, 0.0, 0.0
+    stop_dist = (
+        max(0.015, target_m * 0.45)
+        if target_m <= (profile.forward_stop_lead_m + 0.025)
+        else (target_m - profile.forward_stop_lead_m)
+    )
+    rem = stop_dist - float(progressed_m)
+    if rem <= 0.0:
+        return True, 0.0, 0.0
+    vx = profile.forward_short_speed_mps if rem < 0.08 else profile.forward_speed_mps
+    wz = clamp(-profile.heading_hold_kp * normalize_angle_rad(yaw_err_rad),
+               -profile.heading_hold_max_wz, profile.heading_hold_max_wz)
+    return False, float(vx), float(wz)
+
+
+def compute_rl_reverse_step(
+    progressed_m: float,
+    target_m: float,
+    yaw_err_rad: float,
+    profile: RlServoProfile = RlServoProfile(),
+) -> tuple[bool, float, float]:
+    """后退闭环单步速度：补偿 2.5cm 停稳过冲并保持航向。"""
+    target_m = max(0.0, float(target_m))
+    if target_m <= 0.015:
+        return True, 0.0, 0.0
+    stop_dist = (
+        max(0.015, target_m * 0.55)
+        if target_m <= (profile.reverse_stop_lead_m + 0.02)
+        else (target_m - profile.reverse_stop_lead_m)
+    )
+    if float(progressed_m) >= stop_dist:
+        return True, 0.0, 0.0
+    wz = clamp(-1.0 * normalize_angle_rad(yaw_err_rad), -0.20, 0.20)
+    return False, -float(profile.reverse_speed_mps), float(wz)
+
+
+def compute_rl_turn_step(
+    remaining_yaw_rad: float,
+    profile: RlServoProfile = RlServoProfile(),
+) -> tuple[bool, float]:
+    """原地转向闭环单步角速度（+左/-右，提前 3° 归零消过冲）。"""
+    err = normalize_angle_rad(float(remaining_yaw_rad))
+    err_deg = abs(math.degrees(err))
+    if err_deg <= float(profile.turn_stop_lead_deg):
+        return True, 0.0
+    rate = profile.turn_speed_rps if err_deg > 12.0 else profile.turn_small_speed_rps
+    return False, float(rate if err > 0.0 else -rate)
+
+
+def extract_object_measurements(
+    state: dict[str, Any] | None,
+    allowed_classes: set[str],
+    *,
+    fallback_classes: set[str] | None = None,
+) -> list[ObjectMeasurement]:
+    """兼容解析 front_yoloe_detector.py 输出的 targets 与 open_detections 两种结构。
+
+    优先匹配 targets 中的主类别（如 open_target）；若锁瞬时未命中导致 targets 为空，
+    允许按 fallback_classes（如真实类别名 yellow cube）从 targets / open_detections 安全回退。
+    """
+    if not isinstance(state, dict) or not state.get("camera_ok"):
+        return []
+
+    def _collect_from_targets(class_set: set[str]) -> list[ObjectMeasurement]:
+        res: list[ObjectMeasurement] = []
+        for item in (state.get("targets") or []):
+            if not isinstance(item, dict):
+                continue
+            cls = str(item.get("class_name") or item.get("label") or "").strip()
+            src_cls = str(item.get("source_label") or "").strip()
+            if class_set and (cls not in class_set) and (src_cls not in class_set):
+                continue
+            try:
+                bx_raw = item.get("body_x_m", item.get("body_x"))
+                by_raw = item.get("body_y_m", item.get("body_y"))
+                if bx_raw is None or by_raw is None:
+                    continue
+                bx = float(bx_raw)
+                by = float(by_raw)
+                brg = float(item.get("bearing_deg", math.degrees(math.atan2(by, max(bx, 0.05)))))
+                conf = float(item.get("confidence", 0.5))
+                depth = float(item.get("depth_m", math.hypot(bx, by)))
+                if all(math.isfinite(v) for v in (bx, by, brg, conf, depth)):
+                    eff_cls = cls if (not class_set or cls in class_set) else src_cls
+                    res.append(ObjectMeasurement(eff_cls, bx, by, brg, conf, depth))
+            except Exception:
+                continue
+        return res
+
+    def _collect_from_open(class_set: set[str]) -> list[ObjectMeasurement]:
+        res: list[ObjectMeasurement] = []
+        for item in (state.get("open_detections") or []):
+            if not isinstance(item, dict):
+                continue
+            cls = str(item.get("label") or "").strip()
+            if class_set and cls not in class_set:
+                continue
+            xyz = item.get("body_xyz")
+            if not isinstance(xyz, (list, tuple)) or len(xyz) < 2:
+                continue
+            try:
+                bx, by = float(xyz[0]), float(xyz[1])
+                brg = math.degrees(math.atan2(by, max(bx, 0.05)))
+                conf = float(item.get("confidence", 0.5))
+                depth = float(item.get("depth_m", math.hypot(bx, by)))
+                if all(math.isfinite(v) for v in (bx, by, brg, conf, depth)):
+                    res.append(ObjectMeasurement(cls, bx, by, brg, conf, depth))
+            except Exception:
+                continue
+        return res
+
+    out = _collect_from_targets(allowed_classes)
+    if out:
+        return out
+    out = _collect_from_open(allowed_classes)
+    if out:
+        return out
+    fb = {c.strip() for c in (fallback_classes or set()) if c and c.strip()}
+    if fb:
+        out = _collect_from_targets(fb)
+        if out:
+            return out
+        out = _collect_from_open(fb)
+    return out
+
+
+
+def evaluate_dock_near_drop_guard(
+    prev_near_m: float | None,
+    actual_fwd_m: float,
+    measured_near_m: float,
+    bearing_deg: float,
+) -> tuple[str, float]:
+    """分级近壁掉深跳测远壁护栏（纯函数）：
+    - 仅当偏角 <= 15° 且前推 >= 0.08m 后发生深度反向突增 (> expected + 0.09m) 时触发；
+    - expected <= 0.25m：已抵近最终停靠区，直接 STOP_CONVERGED 不再盲推；
+    - 0.25m < expected <= 0.34m：距离尚略远，返回 CREEP_AND_CONVERGE 限幅微补 (<= 0.08m) 至 ~0.22m；
+    - 其余情况返回 PASS 交由常规规划器纠偏/推进。
+    """
+    if (
+        prev_near_m is None
+        or actual_fwd_m < 0.08
+        or not all(math.isfinite(v) for v in (prev_near_m, actual_fwd_m, measured_near_m, bearing_deg))
+    ):
+        return "PASS", 0.0
+    if abs(float(bearing_deg)) > 15.0:
+        return "PASS", 0.0
+    expected_near = float(prev_near_m) - float(actual_fwd_m)
+    if expected_near > 0.34 or float(measured_near_m) <= expected_near + 0.09:
+        return "PASS", 0.0
+    if expected_near <= 0.25:
+        return "STOP_CONVERGED", 0.0
+    creep_m = min(0.08, max(0.0, expected_near - 0.22))
+    return "CREEP_AND_CONVERGE", round(creep_m, 4)
+
+
+def basket_observation_to_measurement(obs: Any) -> TargetMeasurement:
+    """将 BasketObservation 精确转换为 TargetMeasurement（按 bbox+mask 计算 fills_lateral）。"""
+    x1, y1, x2, y2 = (int(v) for v in obs.bbox_xyxy)
+    mask = getattr(obs, "mask", None)
+    width = int(mask.shape[1]) if mask is not None and hasattr(mask, "shape") and len(mask.shape) >= 2 else 640
+    fills_lateral = bool(getattr(obs, "clipped", False)) and (x1 <= 2) and (x2 >= width - 2)
+    return TargetMeasurement(
+        near_depth_m=float(obs.near_depth_m),
+        safety_depth_m=float(getattr(obs, "safety_depth_m", obs.near_depth_m)),
+        bearing_deg=float(obs.bearing_deg),
+        confidence=float(obs.confidence),
+        is_fragment=bool(getattr(obs, "narrow_side_fragment", False)),
+        fills_lateral=fills_lateral,
+        bbox_xyxy=(x1, y1, x2, y2),
+    )
+
+def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
+    import rclpy
+    from geometry_msgs.msg import Twist
+    from rclpy.duration import Duration
+    from rclpy.node import Node
+    from rclpy.time import Time
+    from tf2_ros import Buffer, TransformListener
+
+    class RlChassisNode(Node):
+        def __init__(self) -> None:
+            super().__init__("go2_rl_chassis_actions")
+            self.profile = profile
+            self.state_file = state_file
+            self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+            self.tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+
+        def spin_for(self, sec: float) -> None:
+            end = time.monotonic() + max(0.0, float(sec))
+            while time.monotonic() < end and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.02)
+
+        def publish_vel(self, vx: float, vy: float, wz: float) -> None:
+            msg = Twist()
+            msg.linear.x = float(vx)
+            msg.linear.y = float(vy)
+            msg.angular.z = float(wz)
+            self.cmd_pub.publish(msg)
+
+        def stop_and_settle(self, timeout_s: float = 1.6, hold_s: float = 0.25) -> bool:
+            deadline = time.monotonic() + max(0.5, float(timeout_s))
+            steady_since = 0.0
+            while time.monotonic() < deadline and rclpy.ok():
+                self.publish_vel(0.0, 0.0, 0.0)
+                rclpy.spin_once(self, timeout_sec=0.02)
+                st = read_rl_bridge_state(self.state_file)
+                now_m = time.monotonic()
+                if is_rl_stationary(st, time.time()):
+                    if steady_since == 0.0:
+                        steady_since = now_m
+                    if now_m - steady_since >= hold_s:
+                        return True
+                else:
+                    steady_since = 0.0
+            return False
+
+        def lookup_xyyaw(self, parent: str) -> tuple[float, float, float] | None:
+            for child in ("base", "base_link"):
+                try:
+                    tr = self.tf_buffer.lookup_transform(parent, child, Time())
+                    t = tr.transform.translation
+                    q = tr.transform.rotation
+                    return (float(t.x), float(t.y), yaw_from_quaternion(q.x, q.y, q.z, q.w))
+                except Exception:
+                    continue
+            return None
+
+        def wait_xyyaw(self, parent: str, timeout_s: float = 5.0) -> tuple[float, float, float] | None:
+            pose = self.lookup_xyyaw(parent)
+            if pose is not None:
+                return pose
+            deadline = time.monotonic() + max(0.0, float(timeout_s))
+            while time.monotonic() < deadline and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.05)
+                pose = self.lookup_xyyaw(parent)
+                if pose is not None:
+                    return pose
+            return None
+
+        def wait_ready(self, timeout_s: float = 5.0) -> bool:
+            deadline = time.monotonic() + float(timeout_s)
+            while time.monotonic() < deadline and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.05)
+                st = read_rl_bridge_state(self.state_file)
+                if is_rl_active_fresh(st, time.time()) and self.lookup_xyyaw("odom") is not None:
+                    return True
+            return False
+
+        def _check_rl_active_or_abort(self) -> bool:
+            st = read_rl_bridge_state(self.state_file)
+            if not is_rl_active_fresh(st, time.time()):
+                self.publish_vel(0.0, 0.0, 0.0)
+                return False
+            return True
+
+        def execute_forward_m(
+            self,
+            distance_m: float,
+            *,
+            timeout_s: float = 15.0,
+            abort_fn=None,
+        ) -> tuple[bool, str]:
+            p0 = self.lookup_xyyaw("odom")
+            if p0 is None:
+                return False, "odom->base TF unavailable"
+            x0, y0, yaw0 = p0
+            deadline = time.monotonic() + max(3.0, float(timeout_s))
+            early_stop_reason = ""
+            while time.monotonic() < deadline and rclpy.ok():
+                if not self._check_rl_active_or_abort():
+                    return False, "RL bridge not RL_ACTIVE during forward"
+                if callable(abort_fn):
+                    reason = abort_fn()
+                    if reason:
+                        early_stop_reason = str(reason)
+                        self.publish_vel(0.0, 0.0, 0.0)
+                        break
+                p = self.lookup_xyyaw("odom")
+                if p is None:
+                    self.publish_vel(0.0, 0.0, 0.0)
+                    return False, "odom->base TF lost"
+                prog = compute_projected_forward_m((x0, y0), (p[0], p[1]), yaw0)
+                reached, vx, wz = compute_rl_forward_step(prog, distance_m, p[2] - yaw0, self.profile)
+                if reached:
+                    break
+                self.publish_vel(vx, 0.0, wz)
+                rclpy.spin_once(self, timeout_sec=0.02)
+            self.stop_and_settle()
+            p1 = self.lookup_xyyaw("odom") or p0
+            actual = compute_projected_forward_m((x0, y0), (p1[0], p1[1]), yaw0)
+            suffix = f" [early_stop={early_stop_reason}]" if early_stop_reason else ""
+            return True, f"rl_forward actual={actual:.3f}/{distance_m:.3f}m{suffix}"
+
+        def execute_reverse_m(self, distance_m: float, *, timeout_s: float = 15.0) -> tuple[bool, str]:
+            p0 = self.lookup_xyyaw("odom")
+            if p0 is None:
+                return False, "odom->base TF unavailable"
+            x0, y0, yaw0 = p0
+            deadline = time.monotonic() + max(3.0, float(timeout_s))
+            while time.monotonic() < deadline and rclpy.ok():
+                if not self._check_rl_active_or_abort():
+                    return False, "RL bridge not RL_ACTIVE during reverse"
+                p = self.lookup_xyyaw("odom")
+                if p is None:
+                    self.publish_vel(0.0, 0.0, 0.0)
+                    return False, "odom->base TF lost"
+                prog = -compute_projected_forward_m((x0, y0), (p[0], p[1]), yaw0)
+                reached, vx, wz = compute_rl_reverse_step(prog, distance_m, p[2] - yaw0, self.profile)
+                if reached:
+                    break
+                self.publish_vel(vx, 0.0, wz)
+                rclpy.spin_once(self, timeout_sec=0.02)
+            self.stop_and_settle()
+            p1 = self.lookup_xyyaw("odom") or p0
+            actual = -compute_projected_forward_m((x0, y0), (p1[0], p1[1]), yaw0)
+            return True, f"rl_reverse actual={actual:.3f}/{distance_m:.3f}m"
+
+        def execute_turn_deg(self, delta_deg: float, *, timeout_s: float = 14.0) -> tuple[bool, str]:
+            p0 = self.lookup_xyyaw("odom")
+            if p0 is None:
+                return False, "odom->base TF unavailable"
+            yaw0 = p0[2]
+            target_rad = math.radians(float(delta_deg))
+            accum = 0.0
+            prev_yaw = yaw0
+            deadline = time.monotonic() + max(4.0, float(timeout_s))
+            while time.monotonic() < deadline and rclpy.ok():
+                if not self._check_rl_active_or_abort():
+                    return False, "RL bridge not RL_ACTIVE during turn"
+                p = self.lookup_xyyaw("odom")
+                if p is None:
+                    self.publish_vel(0.0, 0.0, 0.0)
+                    return False, "odom->base TF lost"
+                step = normalize_angle_rad(p[2] - prev_yaw)
+                accum += step
+                prev_yaw = p[2]
+                rem = target_rad - accum
+                reached, wz = compute_rl_turn_step(rem, self.profile)
+                if reached:
+                    break
+                self.publish_vel(0.0, 0.0, wz)
+                rclpy.spin_once(self, timeout_sec=0.02)
+            self.stop_and_settle()
+            p1 = self.lookup_xyyaw("odom") or p0
+            actual_deg = math.degrees(accum + normalize_angle_rad(p1[2] - prev_yaw))
+            return True, f"rl_turn actual={actual_deg:+.1f}/{delta_deg:+.1f}deg"
+
+        def sample_static_object(
+            self,
+            detector_state_file: Path,
+            allowed_classes: set[str],
+            *,
+            fallback_classes: set[str] | None = None,
+            site_cfg: PatrolSiteConfig | None = None,
+            duration_s: float = 1.4,
+            min_frames: int = 2,
+        ) -> ObjectMeasurement | None:
+            self.spin_for(0.20)
+            base_state = read_detector_state(detector_state_file, max_age_s=5.0)
+            # 允许消费刚写出的最新一帧（若其时间戳距今 <= 0.35s），避免低帧率下傻等下一帧超时
+            if base_state and (time.time() - float(base_state.get("wall_s", 0.0))) <= 0.35:
+                last_seq = max(0, int(base_state.get("seq", 0)) - 1)
+            else:
+                last_seq = int(base_state.get("seq", 0)) if base_state else 0
+            per_class: dict[str, list[ObjectMeasurement]] = {}
+            deadline = time.monotonic() + float(duration_s)
+            while time.monotonic() < deadline and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.03)
+                st = read_detector_state(detector_state_file, max_age_s=2.5)
+                if st is None:
+                    continue
+                seq = int(st.get("seq", 0))
+                if seq <= last_seq:
+                    continue
+                last_seq = seq
+                mpose = self.lookup_xyyaw("map") if site_cfg is not None else None
+                is_locked_approach = "open_target" in allowed_classes
+                for m in extract_object_measurements(st, allowed_classes, fallback_classes=fallback_classes):
+                    if site_cfg is not None and mpose is not None:
+                        if is_locked_approach and m.class_name in allowed_classes:
+                            bx_c, by_c = site_cfg.basket_center_xy
+                            ox = mpose[0] + math.cos(mpose[2]) * m.body_x_m - math.sin(mpose[2]) * m.body_y_m
+                            oy = mpose[1] + math.sin(mpose[2]) * m.body_x_m + math.cos(mpose[2]) * m.body_y_m
+                            if math.hypot(ox - bx_c, oy - by_c) <= 0.35:
+                                continue
+                            if len(site_cfg.boundary_polygon) >= 3:
+                                out_d = distance_to_polygon_m(ox, oy, site_cfg.boundary_polygon)
+                                if out_d > float(site_cfg.outside_margin_m) + 0.15:
+                                    continue
+                        else:
+                            ok_map, _reason, _xy = is_target_allowed_in_map(mpose, m.body_x_m, m.body_y_m, site_cfg)
+                            if not ok_map:
+                                continue
+                    per_class.setdefault(m.class_name, []).append(m)
+                ready = [c for c, arr in per_class.items() if len(arr) >= min_frames]
+                if ready:
+                    best_c = min(ready, key=lambda c: float(np.median([x.body_x_m for x in per_class[c]])))
+                    return aggregate_object_measurements(per_class[best_c])
+            cands = [arr for arr in per_class.values() if len(arr) >= min_frames]
+            if not cands:
+                return None
+            best = min(cands, key=lambda arr: float(np.median([x.body_x_m for x in arr])))
+            return aggregate_object_measurements(best)
+
+    return RlChassisNode()
+
+
+def _run_face_point(node, target_x: float, target_y: float, skip_deg: float, tol_deg: float, label: str = "POINT") -> int:
+    for round_idx in range(1, 3):
+        pose = node.wait_xyyaw("map", timeout_s=5.0)
+        if pose is None:
+            print(f"RL FACE-{label} FAILED: map->base TF unavailable", file=sys.stderr, flush=True)
+            return 8
+        dx = float(target_x) - pose[0]
+        dy = float(target_y) - pose[1]
+        if math.hypot(dx, dy) < 0.15:
+            print(f"RL FACE-{label} SKIP: already near target", flush=True)
+            return 0
+        target_yaw = math.atan2(dy, dx)
+        err_deg = math.degrees(normalize_angle_rad(target_yaw - pose[2]))
+        print(
+            f"[RL FACE-{label} round={round_idx}] pose=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}deg) "
+            f"target=({target_x:.2f},{target_y:.2f}) err={err_deg:+.1f}deg",
+            flush=True,
+        )
+        if round_idx == 1 and abs(err_deg) <= float(skip_deg):
+            print(f"RL FACE-{label} SKIP: within {skip_deg:.1f}deg", flush=True)
+            return 0
+        if abs(err_deg) <= float(tol_deg):
+            print(f"RL FACE-{label} OK", flush=True)
+            return 0
+        ok, msg = node.execute_turn_deg(clamp(err_deg, -135.0, 135.0))
+        print(f"[RL FACE-{label}] {msg}", flush=True)
+        if not ok:
+            return 4
+    pose = node.wait_xyyaw("map", timeout_s=5.0)
+    if pose is not None:
+        err_deg = math.degrees(normalize_angle_rad(math.atan2(float(target_y) - pose[1], float(target_x) - pose[0]) - pose[2]))
+        if abs(err_deg) <= max(float(tol_deg) + 8.0, 30.0):
+            print(f"RL FACE-{label} OK (final err={err_deg:+.1f}deg)", flush=True)
+            return 0
+    return 4
+
+
+def _run_face_basket(node, args: argparse.Namespace) -> int:
+    zone = load_basket_zone_from_yaml(args.config)
+    for round_idx in range(1, 3):
+        pose = node.wait_xyyaw("map", timeout_s=5.0)
+        if pose is None:
+            print("RL FACE-BASKET FAILED: map->base TF unavailable", file=sys.stderr, flush=True)
+            return 8
+        target_yaw = compute_target_yaw_to_basket((pose[0], pose[1]), (zone.center_x_m, zone.center_y_m))
+        err_deg = math.degrees(normalize_angle_rad(target_yaw - pose[2]))
+        print(
+            f"[RL FACE-BASKET round={round_idx}] pose=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}deg) "
+            f"basket=({zone.center_x_m:.2f},{zone.center_y_m:.2f}) err={err_deg:+.1f}deg",
+            flush=True,
+        )
+        if round_idx == 1 and abs(err_deg) <= float(args.skip_if_within_deg):
+            print(f"RL FACE-BASKET SKIP: within {args.skip_if_within_deg:.1f}deg", flush=True)
+            return 0
+        if abs(err_deg) <= float(args.yaw_tolerance_deg):
+            print("RL FACE-BASKET OK", flush=True)
+            return 0
+        ok, msg = node.execute_turn_deg(clamp(err_deg, -135.0, 135.0))
+        print(f"[RL FACE-BASKET] {msg}", flush=True)
+        if not ok:
+            return 4
+    pose = node.wait_xyyaw("map", timeout_s=5.0)
+    if pose is not None:
+        err_deg = math.degrees(normalize_angle_rad(compute_target_yaw_to_basket((pose[0], pose[1]), (zone.center_x_m, zone.center_y_m)) - pose[2]))
+        if abs(err_deg) <= max(float(args.yaw_tolerance_deg) + 8.0, 30.0):
+            print(f"RL FACE-BASKET OK (final err={err_deg:+.1f}deg)", flush=True)
+            return 0
+    return 4
+
+
+def _run_dock_basket(node, args: argparse.Namespace) -> int:
+    from basket_rgbd_detector import YellowBasketDetector
+    from dashboard_telemetry import DashboardPublisher
+    from network_rgbd_source import TcpRgbdSource
+
+    zone = load_basket_zone_from_yaml(args.config)
+    stop_depth_m = float(args.stop_depth)
+    cfg = LookMoveConfig(
+        target_depth_min_m=max(0.24, stop_depth_m - 0.045),
+        target_depth_max_m=stop_depth_m + 0.045,
+        target_depth_aim_m=stop_depth_m,
+        target_bearing_deg=float(args.stop_bearing),
+        max_single_forward_m=0.35,
+        max_rounds=12,
+        max_runtime_s=float(args.max_runtime),
+    )
+    detector = YellowBasketDetector()
+    dashboard = DashboardPublisher()
+    cam = TcpRgbdSource(
+        host=str(args.host),
+        port=int(args.port),
+        timeout_s=float(args.timeout),
+        allow_relay=True,
+    )
+
+    import threading
+
+    class _LiveBasketStream:
+        """后台持续排空 TCP 中继缓冲，保证静止采样只取运动结束后的新鲜帧。"""
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+            self.stopping = threading.Event()
+            self.thread: threading.Thread | None = None
+            self.seq = 0
+            self.last_ts = 0.0
+            self.last_meas: TargetMeasurement | None = None
+            self.error: str | None = None
+
+        def start(self) -> None:
+            cam.start()
+            self.thread = threading.Thread(target=self._loop, name="rl_dock_rgbd", daemon=True)
+            self.thread.start()
+
+        def _loop(self) -> None:
+            while not self.stopping.is_set():
+                try:
+                    frame = cam.read()
+                except Exception as exc:
+                    if self.stopping.is_set():
+                        break
+                    with self.lock:
+                        self.error = f"{type(exc).__name__}: {exc}"
+                    time.sleep(0.05)
+                    continue
+                rx_ts = time.monotonic()
+                obs = detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
+                try:
+                    dashboard.publish({
+                        "kind": "basket",
+                        "width": int(frame.color_bgr.shape[1]),
+                        "height": int(frame.color_bgr.shape[0]),
+                        "state": "rl_dock",
+                        "detections": ([{
+                            "class_name": "yellow_basket",
+                            "bbox_xyxy": list(obs.bbox_xyxy),
+                            "confidence": float(obs.confidence),
+                            "distance_m": float(obs.near_depth_m),
+                            "bearing_deg": float(obs.bearing_deg),
+                            "accepted": not bool(getattr(obs, "narrow_side_fragment", False)),
+                        }] if obs else []),
+                    })
+                except Exception:
+                    pass
+                meas = basket_observation_to_measurement(obs) if obs is not None else None
+                with self.lock:
+                    self.seq += 1
+                    self.last_ts = rx_ts
+                    self.last_meas = meas
+                    self.error = None
+
+        def stop(self) -> None:
+            self.stopping.set()
+            try:
+                cam.stop()
+            except Exception:
+                pass
+            if self.thread is not None:
+                self.thread.join(timeout=2.0)
+
+    stream = _LiveBasketStream()
+
+    def collect_basket_samples(count: int = 2, timeout_s: float = 2.6) -> list[TargetMeasurement]:
+        after_ts = time.monotonic() + 0.35
+        samples: list[TargetMeasurement] = []
+        seen_frames = 0
+        last_seq = -1
+        deadline = time.monotonic() + float(timeout_s)
+        while time.monotonic() < deadline and not stream.stopping.is_set():
+            with stream.lock:
+                seq = stream.seq
+                ts = stream.last_ts
+                meas = stream.last_meas
+            if seq != last_seq and ts > after_ts:
+                last_seq = seq
+                seen_frames += 1
+                if meas is not None:
+                    samples.append(meas)
+                if len(samples) >= count or (seen_frames >= count + 2 and not samples):
+                    break
+            time.sleep(0.03)
+        return samples
+
+    import re as _re
+
+    def _live_basket_near_abort() -> str:
+        with stream.lock:
+            ts = stream.last_ts
+            m_live = stream.last_meas
+        if m_live is not None and (time.monotonic() - ts) <= 0.8 and m_live.safety_depth_m <= 0.19:
+            return f"live_safety_depth={m_live.safety_depth_m:.3f}m<=0.19m"
+        return ""
+
+    stream.start()
+    started = time.monotonic()
+    map_turn_attempted = False
+    search_steps = (35.0, -70.0, -55.0, -55.0, -55.0, -55.0, -55.0)
+    search_idx = 0
+    last_fwd_prev_near: float | None = None
+    last_fwd_actual_m: float = 0.0
+    try:
+        node.stop_and_settle()
+        for r_idx in range(1, cfg.max_rounds + 1):
+            if (time.monotonic() - started) > cfg.max_runtime_s:
+                print("RL DOCK ERROR: runtime budget exceeded", file=sys.stderr, flush=True)
+                return 5
+            samples = collect_basket_samples(count=2, timeout_s=2.6)
+            meas = aggregate_static_measurements(samples)
+            if meas is not None:
+                guard_kind, creep_m = evaluate_dock_near_drop_guard(
+                    last_fwd_prev_near, last_fwd_actual_m, meas.near_depth_m, meas.bearing_deg
+                )
+                if guard_kind == "STOP_CONVERGED":
+                    print(
+                        f"[RL DOCK GUARD] 近壁掉深跳测远壁: prev={last_fwd_prev_near:.3f}m "
+                        f"fwd={last_fwd_actual_m:.3f}m measured={meas.near_depth_m:.3f}m brg={meas.bearing_deg:+.1f}deg -> 立即停靠防撞篮",
+                        flush=True,
+                    )
+                    print("RL DOCK CONVERGED OK", flush=True)
+                    return 0
+                if guard_kind == "CREEP_AND_CONVERGE":
+                    print(
+                        f"[RL DOCK GUARD] 中近距跳测远壁: prev={last_fwd_prev_near:.3f}m "
+                        f"fwd={last_fwd_actual_m:.3f}m measured={meas.near_depth_m:.3f}m -> 限幅微补 +{creep_m:.3f}m 后停靠",
+                        flush=True,
+                    )
+                    if creep_m > 0.01:
+                        ok_c, msg_c = node.execute_forward_m(creep_m, timeout_s=10.0, abort_fn=_live_basket_near_abort)
+                        print(f"[RL DOCK GUARD CREEP] ok={ok_c} ({msg_c})", flush=True)
+                        if not ok_c:
+                            return 6
+                    print("RL DOCK CONVERGED OK", flush=True)
+                    return 0
+            action = plan_next_look_move_action(meas, cfg)
+            print(
+                f"[RL DOCK {r_idx}/{cfg.max_rounds}] "
+                + (
+                    f"near={meas.near_depth_m:.3f}m brg={meas.bearing_deg:+.1f}deg frag={meas.is_fragment}"
+                    if meas
+                    else "target=NONE"
+                )
+                + f" -> {action.kind}({action.value:+.3f}) ({action.reason})",
+                flush=True,
+            )
+            if action.kind == "DONE":
+                assert meas is not None
+                final_step = compute_final_blind_advance_m(
+                    meas.near_depth_m,
+                    stop_depth_m,
+                    float(args.final_advance_m),
+                    lock_rebound_comp_m=0.0,
+                )
+                if final_step > 0.005:
+                    print(f"[RL DOCK FINAL ADVANCE] +{final_step:.3f}m", flush=True)
+                    ok_f, msg_f = node.execute_forward_m(final_step, timeout_s=14.0, abort_fn=_live_basket_near_abort)
+                    print(f"[RL DOCK FINAL RESULT] ok={ok_f} ({msg_f})", flush=True)
+                    if not ok_f:
+                        return 6
+                print("RL DOCK CONVERGED OK", flush=True)
+                return 0
+            if action.kind == "BLOCKED":
+                print(f"RL DOCK BLOCKED: {action.reason}", file=sys.stderr, flush=True)
+                return 6
+            if action.kind == "TURN":
+                search_idx = 0
+                last_fwd_prev_near = None
+                last_fwd_actual_m = 0.0
+                ok, msg = node.execute_turn_deg(action.value)
+            elif action.kind == "FORWARD":
+                search_idx = 0
+                prev_near = meas.near_depth_m if meas is not None else None
+                ok, msg = node.execute_forward_m(action.value, abort_fn=_live_basket_near_abort)
+                if ok and prev_near is not None:
+                    m_act = _re.search(r"actual=([0-9.]+)", str(msg))
+                    last_fwd_prev_near = prev_near
+                    last_fwd_actual_m = float(m_act.group(1)) if m_act else float(action.value)
+                else:
+                    last_fwd_prev_near = None
+                    last_fwd_actual_m = 0.0
+            elif action.kind == "REVERSE":
+                search_idx = 0
+                last_fwd_prev_near = None
+                last_fwd_actual_m = 0.0
+                ok, msg = node.execute_reverse_m(action.value)
+            elif action.kind == "SEARCH":
+                last_fwd_prev_near = None
+                last_fwd_actual_m = 0.0
+                if not map_turn_attempted:
+                    map_turn_attempted = True
+                    pose = node.wait_xyyaw("map", timeout_s=5.0)
+                    if pose is not None:
+                        err_deg = math.degrees(
+                            normalize_angle_rad(compute_target_yaw_to_basket((pose[0], pose[1]), (zone.center_x_m, zone.center_y_m)) - pose[2])
+                        )
+                        if abs(err_deg) > 10.0:
+                            ok, msg = node.execute_turn_deg(clamp(err_deg, -110.0, 110.0))
+                            print(f"[RL DOCK MAP-AIM] {msg}", flush=True)
+                            if not ok:
+                                return 6
+                            continue
+                step_deg = search_steps[min(search_idx, len(search_steps) - 1)]
+                search_idx += 1
+                ok, msg = node.execute_turn_deg(step_deg)
+            else:
+                return 6
+            print(f"[RL DOCK EXEC] ok={ok} ({msg})", flush=True)
+            if not ok:
+                return 6
+        print("RL DOCK ERROR: did not converge within max_rounds", file=sys.stderr, flush=True)
+        return 7
+    finally:
+        node.stop_and_settle(timeout_s=1.0)
+        try:
+            stream.stop()
+        except Exception:
+            pass
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--mode", choices=("back-off", "scan360", "approach", "face-point", "face-basket", "dock-basket"), required=True)
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--confirm", default="")
+    p.add_argument("--state-file", type=Path, default=DEFAULT_RL_STATE_PATH)
+    # object / back-off / scan360 args
+    p.add_argument("--distance-m", type=float, default=0.30)
+    p.add_argument("--classes", default="plastic bottle")
+    p.add_argument("--target-class", default="open_target")
+    p.add_argument("--fallback-class", default="", help="当锁过滤未命中 target-class 时的安全回退类别名（仍受 map 黄篮/边界门禁约束）")
+    p.add_argument("--detector-state-file", type=Path, default=None)
+    p.add_argument("--result-file", type=Path, default=None)
+    p.add_argument("--mission-yaml", type=Path, default=DEFAULT_MISSION_YAML)
+    p.add_argument("--final-body-x", type=float, default=0.300)
+    p.add_argument("--hint-body-x", type=float, default=None)
+    p.add_argument("--hint-body-y", type=float, default=None)
+    p.add_argument("--scan-step-deg", type=float, default=30.0)
+    p.add_argument("--scan-max-steps", type=int, default=0)
+    p.add_argument("--scan-dwell-s", type=float, default=1.2)
+    p.add_argument("--scan-consecutive", type=int, default=2)
+    # face-basket / dock-basket args
+    p.add_argument("--config", type=Path, default=DEFAULT_MISSION_YAML)
+    p.add_argument("--host", default=os.environ.get("GO2_RGBD_HOST", "192.168.123.117"))
+    p.add_argument("--port", type=int, default=5601)
+    p.add_argument("--timeout", type=float, default=2.0)
+    p.add_argument("--target-x", type=float, default=0.0)
+    p.add_argument("--target-y", type=float, default=0.0)
+    p.add_argument("--skip-if-within-deg", type=float, default=40.0)
+    p.add_argument("--yaw-tolerance-deg", type=float, default=22.0)
+    p.add_argument("--stop-depth", type=float, default=0.30)
+    p.add_argument("--final-advance-m", type=float, default=0.10)
+    p.add_argument("--stop-bearing", type=float, default=7.0)
+    p.add_argument("--max-runtime", type=float, default=75.0)
+    return p.parse_args()
+
+
+def _expected_confirm(mode: str) -> str:
+    if mode == "face-basket":
+        return "FACE_BASKET_TURN"
+    if mode == "dock-basket":
+        return "AUTONOMOUS_BASKET_DOCK"
+    return "GO2_OBJECT_LOOK_MOVE"
+
+
+def main() -> int:
+    args = parse_args()
+    profile = RlServoProfile()
+    if not args.execute:
+        print(
+            f"RL CHASSIS DRY-RUN: mode={args.mode} fwd={profile.forward_speed_mps:.2f}m/s "
+            f"lead={profile.forward_stop_lead_m:.3f}m turn={profile.turn_speed_rps:.2f}rad/s",
+            flush=True,
+        )
+        return 0
+
+    need_confirm = _expected_confirm(args.mode)
+    if args.confirm != need_confirm:
+        print(f"Refusing live RL motion: --confirm {need_confirm} is required.", file=sys.stderr, flush=True)
+        return 2
+
+    if args.mode in ("scan360", "approach") and args.detector_state_file is None:
+        print("ERROR: scan360/approach requires --detector-state-file", file=sys.stderr, flush=True)
+        return 2
+
+    import rclpy
+
+    rclpy.init()
+    node = _create_rl_motion_node(profile, args.state_file)
+    try:
+        if not node.wait_ready(6.0):
+            print("ERROR: RL bridge not RL_ACTIVE or odom->base TF unavailable", file=sys.stderr, flush=True)
+            return 3
+
+        if args.mode == "back-off":
+            ok, msg = node.execute_reverse_m(float(args.distance_m))
+            print(f"RL BACK-OFF RESULT: ok={ok} ({msg})", flush=True)
+            if args.result_file:
+                atomic_write_json(args.result_file, {"ok": ok, "mode": "back-off", "detail": msg})
+            return 0 if ok else 4
+
+        if args.mode == "scan360":
+            site_cfg = load_patrol_site_config(args.mission_yaml) if args.mission_yaml else None
+            allowed = {c.strip() for c in str(args.classes).split(",") if c.strip()}
+            auto_steps = max(1, int(math.ceil(360.0 / max(15.0, float(args.scan_step_deg)))))
+            steps = int(args.scan_max_steps) if int(args.scan_max_steps) > 0 else auto_steps
+            for idx in range(steps):
+                if idx > 0:
+                    ok, tmsg = node.execute_turn_deg(float(args.scan_step_deg))
+                    print(f"[RL SCAN360 step {idx}/{steps}] {tmsg}", flush=True)
+                    if not ok:
+                        return 4
+                hit = node.sample_static_object(
+                    args.detector_state_file,
+                    allowed,
+                    site_cfg=site_cfg,
+                    duration_s=float(args.scan_dwell_s),
+                    min_frames=int(args.scan_consecutive),
+                )
+                if hit is not None:
+                    doc = {
+                        "ok": True,
+                        "found": True,
+                        "class_name": hit.class_name,
+                        "body_x_m": hit.body_x_m,
+                        "body_y_m": hit.body_y_m,
+                        "bearing_deg": hit.bearing_deg,
+                        "depth_m": hit.depth_m,
+                    }
+                    if args.result_file:
+                        atomic_write_json(args.result_file, doc)
+                    print(f"RL SCAN360 FOUND: {doc}", flush=True)
+                    return 0
+            return 4
+
+        if args.mode == "approach":
+            site_cfg = load_patrol_site_config(args.mission_yaml) if args.mission_yaml else None
+            cfg = ObjectApproachConfig(final_body_x_m=float(args.final_body_x), lock_rebound_comp_m=0.0)
+            allowed = {str(args.target_class).strip()}
+            fb_classes = {c.strip() for c in str(args.fallback_class).split(",") if c.strip()}
+            started = time.monotonic()
+            last_bearing: float | None = None
+            hint_bx: float | None = float(args.hint_body_x) if args.hint_body_x is not None else None
+            hint_by: float | None = float(args.hint_body_y) if args.hint_body_y is not None else None
+            miss_streak = 0
+            near_backed = False
+            for r_idx in range(1, cfg.max_rounds + 1):
+                if (time.monotonic() - started) > cfg.max_runtime_s:
+                    print("RL APPROACH ERROR: runtime exceeded", file=sys.stderr, flush=True)
+                    return 5
+                meas = node.sample_static_object(
+                    args.detector_state_file,
+                    allowed,
+                    fallback_classes=fb_classes,
+                    site_cfg=site_cfg,
+                    duration_s=1.4,
+                    min_frames=2,
+                )
+                if meas is not None:
+                    last_bearing = meas.bearing_deg
+                    hint_bx = meas.body_x_m
+                    hint_by = meas.body_y_m
+                    miss_streak = 0
+                action = plan_next_object_action(
+                    meas,
+                    cfg,
+                    last_bearing_deg=last_bearing,
+                    hint_body_x_m=hint_bx,
+                    hint_body_y_m=hint_by,
+                    miss_streak=miss_streak,
+                    near_hint_backed_off=near_backed,
+                )
+                if meas is None:
+                    if action.kind == "REVERSE":
+                        near_backed = True
+                    elif action.kind == "SEARCH":
+                        miss_streak += 1
+                print(
+                    f"[RL APPROACH {r_idx}/{cfg.max_rounds}] "
+                    + (
+                        f"bx={meas.body_x_m:.3f}m by={meas.body_y_m:+.3f}m brg={meas.bearing_deg:+.1f}deg"
+                        if meas
+                        else "target=NONE"
+                    )
+                    + f" -> {action.kind}({action.value:+.3f}) ({action.reason})",
+                    flush=True,
+                )
+                if action.kind == "DONE":
+                    assert meas is not None
+                    final_adv = compute_object_final_advance_m(meas.body_x_m, cfg)
+                    if final_adv > 0.005:
+                        print(f"[RL APPROACH FINAL ADVANCE] +{final_adv:.3f}m", flush=True)
+                        ok_f, msg_f = node.execute_forward_m(final_adv, timeout_s=15.0)
+                        print(f"[RL APPROACH FINAL RESULT] ok={ok_f} ({msg_f})", flush=True)
+                        if not ok_f:
+                            return 4
+                    if args.result_file:
+                        atomic_write_json(
+                            args.result_file,
+                            {
+                                "ok": True,
+                                "mode": "approach",
+                                "anchor_body_x_m": meas.body_x_m,
+                                "anchor_body_y_m": meas.body_y_m,
+                                "final_advance_m": final_adv,
+                            },
+                        )
+                    return 0
+                if action.kind == "TURN" or action.kind == "SEARCH":
+                    ok, msg = node.execute_turn_deg(action.value)
+                elif action.kind == "FORWARD":
+                    ok, msg = node.execute_forward_m(action.value)
+                elif action.kind == "REVERSE":
+                    near_backed = True
+                    ok, msg = node.execute_reverse_m(action.value)
+                else:
+                    return 4
+                print(f"[RL APPROACH EXEC] ok={ok} ({msg})", flush=True)
+                if not ok:
+                    return 4
+            return 4
+
+        if args.mode == "face-point":
+            return _run_face_point(node, args.target_x, args.target_y, args.skip_if_within_deg, args.yaw_tolerance_deg)
+
+        if args.mode == "face-basket":
+            return _run_face_basket(node, args)
+
+        if args.mode == "dock-basket":
+            return _run_dock_basket(node, args)
+
+        return 2
+    except KeyboardInterrupt:
+        node.stop_and_settle(timeout_s=0.6)
+        return 130
+    finally:
+        for _ in range(8):
+            node.publish_vel(0.0, 0.0, 0.0)
+            time.sleep(0.02)
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

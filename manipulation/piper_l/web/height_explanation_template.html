@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PiPER-L 高度计算诊断</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:#17283d;font:16px/1.65 system-ui,"Noto Sans CJK SC",sans-serif}main{max-width:1280px;margin:auto;padding:28px}h1{font-size:28px;margin:0}h2{font-size:21px;margin-top:32px}.muted{color:#596a7d}.row{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.metric{background:white;border:1px solid #dfe6ee;border-radius:12px;padding:18px}.number{font-size:30px;font-weight:700}.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}img{display:block;width:100%;height:auto;background:white}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:9px;border-bottom:1px solid #dce3ec}th:first-child,td:first-child{text-align:left}pre{overflow:auto;background:#fff;padding:16px;font:14px/1.5 monospace;border:1px solid #e0e5ec}label{display:block;margin:18px 0 5px}input[type=range]{width:100%}.notice{padding:12px 16px;background:#fff3dc;color:#754a08;margin:16px 0}.steps{padding-left:22px}button{font:inherit;padding:8px 14px;cursor:pointer}.state{font-size:22px;color:#b82c45;font-weight:700}@media(max-width:800px){.grid,.row{grid-template-columns:1fr}main{padding:16px}}
+</style></head><body><main>
+<h1>PiPER-L：91毫米是怎样算出来的？</h1><p class="muted" id="capture"></p>
+<div class="notice">静态记录诊断。页面不连接机器人；滑块只演示数学影响，不修改标定或发送动作。</div>
+<div class="row"><div class="metric">模型间隙<div class="number" id="gap"></div>TCP到方块顶面，沿桌面法向</div><div class="metric">现场报告<div class="number" id="manual"></div>操作者测量，未独立验证</div><div class="metric">差异<div class="number" id="difference"></div>模型值 − 现场报告</div></div>
+<h2>1. 相机实际记录与间隙对照</h2>
+<div class="grid"><div><img src="__CAMERA__" alt="同组同步观测的原始腕相机画面"><p class="muted">原图未修改。距离计算使用整块顶面与桌面点集，不是屏幕上任选两点的距离。</p></div><div><img src="__CHART__" alt="同一尺度下的模型与人工间隙示意图"><p class="muted">图中50毫米是方块高度约束。此图是法向高度示意，不是相机透视图。</p></div></div>
+<h2>2. 计算链</h2><ol class="steps"><li>深度反投影：pC = [(u−cx)·Z/fx, (v−cy)·Z/fy, Z]。</li><li>相机到基座：TBC = TBF(q) × TFC；pB = TBC × pC。</li><li>桌面拟合：n·p + d = 0。</li><li>顶面识别：选择接近桌面上方50mm的点，拟合矩形，再将中心约束到50mm高度。</li><li>工具点：TBTCP = TBF(q) × TFTCP；工具长度142.5mm。</li><li><strong>间隙 = (TCP基座坐标 − 顶面基座坐标) · 桌面单位法向。</strong></li></ol>
+<p id="formula"></p><div class="notice" id="constraint"></div>
+<h2>3. 本次实际坐标（mm）</h2><table><thead><tr><th>量 / 所在坐标系</th><th>X</th><th>Y</th><th>Z</th></tr></thead><tbody id="coordinates"></tbody></table>
+<p class="muted">相机Z是光轴深度，基座Z是竖直坐标，桌面法向距离是向量投影；三者不是同一个数值。</p>
+<h2>4. 假设某个输入有误，会怎样影响结果？</h2>
+<div class="grid"><div><label for="length">假设法兰到TCP长度：<strong id="lengthValue"></strong> mm</label><input id="length" type="range" min="110" max="190" step="0.5" value="142.5"><label for="depth">假设顶面沿当前相机射线的Z深度变化：<strong id="depthValue"></strong> mm</label><input id="depth" type="range" min="-50" max="50" step="0.5" value="0"><button type="button" id="reset">恢复原始输入</button></div><div><p>假设输入下的新间隙</p><div class="state" id="hypothesis"></div><p id="sensitivity"></p><p class="muted">这是保持其他变量不变的单点敏感性演示，不能替代重新拟合场景或物理标定。</p></div></div>
+<h2>5. 原始参数、矩阵和来源</h2><details><summary>展开关节角、相机内参、坐标变换、平面与来源哈希</summary><pre id="raw"></pre></details>
+</main><script>
+const data=__DATA__;
+const el=id=>document.getElementById(id),fmt=v=>Number(v).toFixed(3);
+el('capture').textContent='数据采集时间：'+data.timestamp+' ｜ 记录画面，不是直播';
+el('gap').textContent=fmt(data.normal_gap_mm)+' mm';el('manual').textContent=fmt(data.operator_reported_gap_mm)+' mm';el('difference').textContent=fmt(data.normal_gap_mm-data.operator_reported_gap_mm)+' mm';
+const n=data.table_normal_base,d=data.difference_base_mm;
+el('formula').textContent='代入：('+d.map((v,i)=>fmt(v)+' × '+n[i].toFixed(6)).join(' + ')+') mm = '+fmt(data.normal_gap_mm)+' mm。直接基座Z差为 '+fmt(data.vertical_z_difference_mm)+' mm；桌面内横向误差为 '+fmt(data.lateral_error_in_table_plane_mm)+' mm。';
+el('constraint').textContent='注意：代码将方块高度约束为 '+fmt(data.cube_height_constraint_mm)+' mm。本次原始顶面矩形中心沿法向修正了 '+fmt(data.top_constraint_adjustment_mm)+' mm；这不是独立的高度测量。';
+for(const [name,key] of [['TCP / 基座系','tcp_base_mm'],['顶面中心 / 基座系','cube_top_base_mm'],['两点差 / 基座系','difference_base_mm'],['TCP / 相机系','tcp_camera_mm'],['顶面中心 / 相机系','cube_top_camera_mm']]){const row=document.createElement('tr');for(const val of [name,...data[key].map(fmt)]){const cell=document.createElement('td');cell.textContent=val;row.appendChild(cell)}el('coordinates').appendChild(row)}
+function update(){const L=Number(el('length').value),Z=Number(el('depth').value),h=data.normal_gap_mm+(L-142.5)*data.tcp_length_sensitivity_mm_per_mm+Z*data.target_camera_depth_sensitivity_mm_per_mm;el('lengthValue').textContent=L.toFixed(1);el('depthValue').textContent=Z.toFixed(1);el('hypothesis').textContent=h.toFixed(2)+' mm';el('sensitivity').textContent='只改工具长度来匹配现场报告，需要约 '+data.tcp_length_needed_to_match_report_mm.toFixed(2)+' mm；只改顶面相机Z深度，需要变化约 '+data.target_depth_change_needed_to_match_report_mm.toFixed(2)+' mm。这些是假设值，尚未证实。'}
+el('length').addEventListener('input',update);el('depth').addEventListener('input',update);el('reset').addEventListener('click',()=>{el('length').value=142.5;el('depth').value=0;update()});el('raw').textContent=JSON.stringify(data,null,2);update();
+</script></body></html>

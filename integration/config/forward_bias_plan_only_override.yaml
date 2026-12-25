@@ -1,0 +1,8 @@
+# Plan-only comparison: reversing stays possible, but carries a higher cost.
+# Do not load this file in the motion-capable return launch without field review.
+planner_server:
+  ros__parameters:
+    GridBased:
+      motion_model_for_search: REEDS_SHEPP
+      reverse_penalty: 4.0
+      change_penalty: 0.5

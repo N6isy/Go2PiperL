@@ -1,0 +1,9 @@
+output/
+
+# Source exports are only local input for assets/convert_to_usd.py. Commit the
+# generated assets/usd/ tree instead, so normal clones contain runtime assets
+# but none of the redundant authoring formats.
+assets/bowl/
+assets/yellow_cube/
+assets/zucchini/
+assets/source/

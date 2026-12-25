@@ -1,0 +1,43 @@
+model:
+  weights_path: /media/liuzeqi/ZhuoQing`s/eai_models/yoloe-11m-seg.pt
+  cache_dir: /media/liuzeqi/ZhuoQing`s/eai_models/cache
+  device: cuda:0
+  half: true
+  front_imgsz: 640
+  wrist_imgsz: 640
+positive_prompts:
+- plastic bottle
+- beverage can
+- paper cup
+- plastic cup
+- cup
+- crumpled paper ball
+- small cardboard box
+- snack bag
+- bowl
+- yellow cube
+- zucchini
+- tape roll
+- banana
+- apple
+- mug
+negative_prompts:
+- shoe
+- slipper
+- power cable
+- electric wire
+- power strip
+- chair leg
+- table leg
+- robot dog leg
+thresholds:
+  front_conf: 0.26
+  wrist_conf: 0.25
+  negative_suppress_iou: 0.45
+  negative_min_conf: 0.28
+physical_filter_3d:
+  min_depth_m: 0.35
+  max_depth_m: 2.6
+  min_height_above_ground_m: 0.018
+  max_height_above_ground_m: 0.22
+  max_horizontal_span_m: 0.34

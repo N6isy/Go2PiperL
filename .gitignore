@@ -1,0 +1,127 @@
+atec_robot_model
+.vscode
+.idea
+video
+logs
+tmp
+submit
+.old_atec_submit
+
+# C++
+**/cmake-build*/
+**/build*/
+**/*.so
+**/*.log*
+
+# Omniverse
+**/*.dmp
+**/.thumbs
+
+# No USD files allowed in the repo
+# **/*.usd
+**/*.usdc
+**/*.usdz
+
+# Python
+.DS_Store
+**/*.egg-info/
+**/__pycache__/
+**/.pytest_cache/
+**/.python_deps/
+**/*.pyc
+**/*.pb
+
+# Docker/Singularity
+**/*.sif
+docker/cluster/exports/
+docker/.container.cfg
+
+# IDE
+**/.idea/
+**/.vscode/
+# Don't ignore the top-level .vscode directory as it is
+# used to configure VS Code settings
+!.vscode
+
+# Outputs
+**/output/*
+**/outputs/*
+**/videos/*
+**/wandb/*
+**/.neptune/*
+docker/artifacts/
+*.tmp
+
+# Doc Outputs
+**/docs/_build/*
+**/generated/*
+
+# Isaac-Sim packman
+_isaac_sim*
+_repo
+_build
+.lastformat
+
+# RL-Games
+**/runs/*
+**/logs/*
+**/recordings/*
+
+# Pre-Trained Checkpoints
+/.pretrained_checkpoints/
+
+# Teleop Recorded Dataset
+/datasets/
+
+# Tests (keep project unit tests tracked)
+!integration/tests/**
+!integration/open_trash/tests/**
+!manipulation/piper_l/tests/**
+!manipulation/piper_l/grasp_6dof/test_*.py
+!locomotion/interface/tests/**
+
+# Docker history
+.isaac-lab-docker-history
+
+# TacSL sensor
+**/tactile_record/*
+**/gelsight_r15_data/*
+
+# Go2PiperL 工程清理与大文件/非源码产物屏蔽
+**/*.bak_*
+**/*.bak
+**/.venv*/
+**/venv/
+**/install/
+**/log/
+**/local_backups/
+**/archive/
+**/datasets/
+**/*.pt
+**/*.pth
+**/*.onnx
+**/*.engine
+**/*.trt
+**/*.tar.gz
+**/*.tgz
+**/*.zip
+**/*.mp4
+**/*.avi
+**/*.bag
+**/*.mcap
+**/*.db3
+**/*.jsonl
+**/*.csv
+**/camera_calibration_images/
+**/*.jpg
+**/*.jpeg
+**/*.png
+!docs/**/*.png
+!docs/**/*.jpg
+!integration/dashboard/**/*.png
+!integration/dashboard/**/*.svg
+!integration/config/**/*.pgm
+!navigation/**/*.pgm
+manipulation/piper_l/ros_ws/src/agx_arm_ros/
+
+

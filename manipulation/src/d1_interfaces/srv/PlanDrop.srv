@@ -1,0 +1,13 @@
+geometry_msgs/PointStamped target
+---
+bool feasible
+string detail
+geometry_msgs/PoseStamped release_pose
+float64 height_offset_m
+float64 release_yaw_degrees
+uint32 candidates_evaluated
+uint32 ik_failures
+uint32 planning_failures
+uint32 keepout_rejections
+uint32 height_rejections
+uint32 return_failures

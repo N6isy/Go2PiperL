@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "calibration_mode": "component_sum",
+  "operator_verified": true,
+  "calibration_source": "/home/liuzeqi/EAI/main/Go2_Codebase/go2_rl_locomotion/configs/physical_calibration.yaml",
+  "weighing_target": {
+    "total_mass_kg": 22.99355,
+    "x_com_m": 0.006249,
+    "y_com_m": 0.001345,
+    "wheelbase_L_m": 0.398,
+    "track_width_W_m": 0.306,
+    "front_rear_sum_error_kg": 0.0,
+    "left_right_sum_error_kg": 0.0,
+    "geometry_source": "component_sum_from_7_real_robot_photos_and_cad"
+  },
+  "urdf": {
+    "urdf_path": "/home/liuzeqi/EAI/main/Go2_Codebase/go2_rl_locomotion/assets/urdf/go2_piper_composite.urdf",
+    "urdf_sha256": "afa27acf4e4b9f72a1d1da2c1066f5d4d675539eb6f0793b8a7a445e954ce2d8",
+    "raw_mass_kg": 22.99355,
+    "trim_mode": "natural_component_physics_sum",
+    "mass_trim_kg": 0.0,
+    "final_mass_kg": 22.99355,
+    "final_com_m": [
+      0.006249,
+      0.001345,
+      0.061476
+    ],
+    "final_inertia_diag_kgm2": [
+      0.708144,
+      1.152338,
+      0.697976
+    ],
+    "mass_error_kg": 0.0,
+    "com_xy_error_mm": [
+      0.0,
+      0.0
+    ]
+  },
+  "mjcf": {
+    "mjcf_path": "/home/liuzeqi/EAI/main/Go2_Codebase/go2_rl_locomotion/assets/mjcf/go2_piper_composite.xml",
+    "scene_path": "/home/liuzeqi/EAI/main/Go2_Codebase/go2_rl_locomotion/assets/mjcf/scene_composite.xml",
+    "mjcf_sha256": "80a67baf200ae93177d1f66d758f20c510cf4b1da7442e62481a99ee91348677",
+    "raw_mass_kg": 22.11296,
+    "trim_mode": "dedicated_calibration_trim_body",
+    "mass_trim_kg": 0.88059,
+    "final_mass_kg": 22.99355,
+    "final_com_m": [
+      0.006249,
+      0.001345,
+      0.060279
+    ],
+    "mass_error_kg": 0.0,
+    "com_xy_error_mm": [
+      0.0,
+      0.0
+    ]
+  },
+  "cross_check": {
+    "max_com_xy_error_mm": 0.0,
+    "max_mass_error_kg": 0.0,
+    "urdf_vs_mjcf_z_com_diff_mm": 1.197,
+    "tolerance_mm": 5.0,
+    "passed": true
+  }
+}

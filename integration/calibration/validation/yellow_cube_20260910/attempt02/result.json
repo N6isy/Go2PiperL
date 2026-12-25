@@ -1,0 +1,19 @@
+{
+  "front_surface_via_front_in_base_xyz_m": [
+    0.7503672563080958,
+    0.006541993658966114,
+    -0.11106255285725701
+  ],
+  "front_surface_via_wrist_in_base_xyz_m": [
+    0.7493519366862936,
+    -0.0006864639595805383,
+    -0.04244302880130918
+  ],
+  "delta_xyz_m": [
+    0.0010153196218021243,
+    0.007228457618546652,
+    -0.06861952405594783
+  ],
+  "delta_norm_m": 0.06900667036701846,
+  "interpretation": "Visible-surface centroids differ by viewpoint; this is an upper bound containing surface-selection bias."
+}

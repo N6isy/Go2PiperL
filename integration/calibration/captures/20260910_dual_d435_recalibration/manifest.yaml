@@ -1,0 +1,78 @@
+schema_version: 1
+dataset_id: 20260910_dual_d435_recalibration
+status: calibrated_static_validation_pending
+checkerboard:
+  squares_xy: [12, 9]
+  inner_corners_xy: [11, 8]
+  square_size_m: 0.006
+cameras:
+  front:
+    serial_no: "243222071711"
+    filename: front.jpg
+  wrist:
+    serial_no: "233622079350"
+    filename: wrist.jpg
+image_size_px: [640, 480]
+poses:
+  - id: pose01
+    source: recovered_previous_pose_8
+    front_sha256: b99cdacbc5c9f2797292dd208054f5cced94c60e633366f05a40703461ee853f
+    wrist_sha256: 8cbf78352514ed7ec6a06b039a1fd54e15f0d6180f4b7135d11593ee7ddcc04d
+    corners_detected_both: true
+    note: >-
+      Preserved as the first view of the new traceable dataset. Its independent
+      planar PnP result must not be used alone as an extrinsic calibration.
+  - id: pose02
+    source: live_dual_capture
+    front_sha256: f23101f300d6f749ffe5e80b5c64a4d1c75608080215a4c14f9940526027f854
+    wrist_sha256: 113b14c25347fba53b70638e0b222928dd6221ac7a28d276117d2375d43cf504
+    corners_detected_both: true
+    note: Accepted automatically with 88 detected inner corners in each image.
+  - id: pose03
+    source: live_dual_capture_attempt03
+    front_sha256: 883a4fd34cf782eda4a22cb317379640de6e3fef12f93c5f902cfcd849adfb77
+    wrist_sha256: 1bd73303c19530d69bdbec3388bd09432a898a5afc7225370fab740882b5a3c3
+    corners_detected_both: true
+    note: Accepted after restoring full front-board visibility.
+  - id: pose04
+    source: live_dual_capture
+    front_sha256: 0bb922efc2a35003bec724ae2d4209ede0b3138e3c681efb443df9310d671309
+    wrist_sha256: aae968146748b941b8b49ce81e8a90d104f5b5c75d3fb5a6d1d1fc6e53662464
+    corners_detected_both: true
+    note: Accepted vertical-tilt view.
+  - id: pose05
+    source: live_dual_capture
+    front_sha256: f339b835934e15fc7a255486a739191346b40f327fea625bea195ce637dcdf93
+    wrist_sha256: 1a856d0d347e81211c9da9a885d9f14653e122a53e5d515f21d064472bcf8a0e
+    corners_detected_both: true
+    note: Accepted opposite-yaw view.
+  - id: pose06
+    source: live_dual_capture
+    front_sha256: 30ac1cfc3261899e25c58618ca5cbf7c63ef62bc2c2dde87462187dc727a1b5d
+    wrist_sha256: 70163607f64e81a958a5b0d2b5879e5b2ac77c40741fb269d554ab85a42847f9
+    corners_detected_both: true
+    note: Accepted shifted reverse-tilt view.
+  - id: pose07
+    source: live_dual_capture
+    front_sha256: 9249249e1aad218b05b88300128b692dc2fae84d39061a893f1b5c38e56483d6
+    wrist_sha256: 12144f3f14864dc02ed92f6ad2cae5226f050ea557b533e7527a0cb481ce8865
+    corners_detected_both: true
+    note: Accepted combined distance, yaw, and tilt view.
+rejected_attempts:
+  - id: pose03_attempt01
+    reason: wrist checkerboard too small and oblique for corner detection
+    front_corners_detected: 88
+    wrist_corners_detected: 0
+  - id: pose03_attempt02
+    reason: front checkerboard top edge outside image after moving too close
+    front_corners_detected: 0
+    wrist_corners_detected: 88
+result:
+  accepted_views: 7
+  stereo_rms_px: 0.244703776
+  baseline_m: 0.446664099
+  six_to_seven_delta_translation_m: 0.000180
+  six_to_seven_delta_rotation_deg: 0.0595
+  checkerboard_center_chain_error_mean_m: 0.007976
+  checkerboard_center_chain_error_max_m: 0.009711
+  output_calibration: ../../go2_front_to_d1_base_20260910.yaml

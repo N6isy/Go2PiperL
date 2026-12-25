@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "kind": "NEAR_FIELD_AXIAL_HEIGHT_CALIBRATION",
+  "camera_serial": "233622079350",
+  "color_intrinsics": {
+    "fx": 913.1771240234375,
+    "fy": 912.5266723632812,
+    "cx": 633.9900512695312,
+    "cy": 377.5055236816406,
+    "width": 1280,
+    "height": 720
+  },
+  "factory_depth_scale_m": 0.0010000000474974513,
+  "original_flange_from_camera_optical": [
+    [
+      0.03128761488092889,
+      0.9272785409176457,
+      0.37306245149675116,
+      -0.07408495135044904
+    ],
+    [
+      -0.999453238719064,
+      0.033017399889758034,
+      0.001753544553101226,
+      0.04025403030800738
+    ],
+    [
+      -0.01069152791021974,
+      -0.37291333961749507,
+      0.9278045766034565,
+      0.032050030095258225
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ],
+  "flange_from_camera_optical": [
+    [
+      0.03128761488092889,
+      0.9272785409176457,
+      0.37306245149675116,
+      -0.07408495135044904
+    ],
+    [
+      -0.999453238719064,
+      0.033017399889758034,
+      0.001753544553101226,
+      0.04025403030800738
+    ],
+    [
+      -0.01069152791021974,
+      -0.37291333961749507,
+      0.9278045766034565,
+      0.040868527948884376
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "axial_delta_m": 0.00881849785362615,
+  "depth_multiplier": 1.0228992166216002,
+  "valid_raw_depth_m": [
+    0.20900000992696732,
+    0.2690000127768144
+  ],
+  "maximum_tool_tilt_deg": 5,
+  "independent_height_pass": true,
+  "independent_depth_pass": true,
+  "original_numeric_held_out_pass": true,
+  "physical_full_pose_verified": false,
+  "latest_large_wrist_orientation_validation_pass": false,
+  "requires_unchanged_camera_mount": true,
+  "hardware_execution_permitted": false,
+  "manual_reference_height_mm": 156,
+  "height_validation_mm": [
+    156.90263631042882,
+    157.0184869557204
+  ],
+  "riser_reference_mm": 50,
+  "riser_observed_mm": 49.88414935470841,
+  "depth_validation": [
+    {
+      "observation": "anchor",
+      "used_to_fit": true,
+      "corrected_depth_minus_rgb_median_mm": 0.0,
+      "corrected_depth_error_p05_p95_mm": [
+        -0.7922721482251371,
+        0.8121583622208717
+      ]
+    },
+    {
+      "observation": "raised_50mm",
+      "used_to_fit": false,
+      "corrected_depth_minus_rgb_median_mm": -0.03130609999135725,
+      "corrected_depth_error_p05_p95_mm": [
+        -0.7242991928714804,
+        0.635245907546822
+      ]
+    }
+  ],
+  "numeric_held_out": {
+    "max_position_mm": 0.3046485561110132,
+    "max_rotation_deg": 0.10911166230944483
+  },
+  "source_sha256": {
+    "config/hand_eye_20261024.json": "9e9f5d887fe5273ceec75e669785cd5d40326f9a2a5aaa3b411ab23ec51fd8e6",
+    "config/tcp_nominal_stock.json": "6ef43bf9664e3b89b9714c07419401d451c5fa6dbc9b16f146ecb21aa2961ce6",
+    "output/big_board_34mm_20261104/axial_camera_hypothesis.json": "634d7cc6b8db31e5fae1e64dddaff09dbea876f511ff1d8b2be2c54683764a15",
+    "output/height_verify_20261104_215848/two_height_validation.json": "ecc51e33bb225275e06d7b19aa7cb83ee8a829c74578fadbba0fe92cdbb9b8a0",
+    "output/height_verify_20261104_215848/depth_scale_candidate.json": "2a1704c16d07f2a1938f3f7f56ea0ae39d4804e48ef8313d9e94ce4f25ae8919",
+    "output/height_verify_20261104_215848/original_dataset_axial_validation.json": "e2a762ee53fe34a601bf93be4b0a95bb3ba38476bd3dd2a7d45566cd3e46a6b7",
+    "output/height_verify_20261104_215848/anchor/sample.json": "c0c78d9ee839bec096e6c1fb52f1e8a5cf070b6a43a4c6b8070af13b00b6c180",
+    "output/height_verify_20261104_215848/anchor/camera_metadata.json": "bae7f4ef17fca2676d797f13318e48d8ddd65b50f07c3d865791119ee93a84f0",
+    "output/height_verify_20261104_215848/anchor/camera_snapshot.npz": "8ebaeaa722ac17516b7601decf351487b13d4850780843521f0f66862c344615",
+    "output/height_verify_20261104_215848/anchor_depth/result.json": "41090e52ead8dd5464c2b5ebd368ab5e1c37c5f874a96d23aafb6869b0734284",
+    "output/height_verify_20261104_215848/raised_50mm/sample.json": "699637ee6d7ccd1658b7fad6d3c9deecee8ed96054420a0790fdcd8bc882f1c5",
+    "output/height_verify_20261104_215848/raised_50mm/camera_metadata.json": "58fd48fc5a2dcc95a523d268c32c9a646d806e9579afb703d796838fbab14605",
+    "output/height_verify_20261104_215848/raised_50mm/camera_snapshot.npz": "f7349c05631920b8d7bbdaa7a6cece9ad2f46c9dc628973dda2e65a6d685804d",
+    "output/height_verify_20261104_215848/raised_depth/result.json": "41e5eff864d5b901e388824e82cba0c73c29cfec24488d6d68878b68a6449045",
+    "config/height_calibration_20261104_table.json": "6d9bd2ade94054b8711bbfde9eea6e336d384f65dfcc77510d06a4459a4261aa",
+    "vendor/piper_l_description.urdf": "1f574537c104324a32db99973f51350e8e8a322755f0fc73045b5f565ddde803",
+    "tools/prepare_local_table_profile.py": "40b528e222be2eae925cfec6ff49730470137416c6d0bac0c6158c4e331f8dac",
+    "piper_l_task/local_table_reference.py": "111fbb12b37c3036121a3e7d354c2cca67ec311585c56f908c6e81882cf695bb",
+    "output/local_table_20261106/reference/sample.json": "e4f766329c94b3f9c61f23d9163d4933fd0f47ddad3aa54233804ca85b400356",
+    "output/local_table_20261106/reference/metadata.json": "2fa7b057707ce5636e352b9fc9ed0c90e574fc900a6073113ff9ec3fbad64c8d",
+    "output/local_table_20261106/reference/rgbd.npz": "3e2ca61f8ba477123b208997e4fbc586b58cb88c6862cbc6db25911fe2bf6d85",
+    "output/local_table_20261106/reference/analysis/report.json": "4bfc78bfd077c324b0d48c64a89fdc2e76b11d425798f1491f14f55f10d07816",
+    "output/local_table_20261106/verification/sample.json": "03d96f4aa8e0dfd50c02d27d7c29a803c0400c4cd622186d9f08d69a1b0c3cc0",
+    "output/local_table_20261106/verification/metadata.json": "5c631626614cc473dedb098c3d783a88e10f9925a1f9b6b0e4fbd18f4713d68a",
+    "output/local_table_20261106/verification/rgbd.npz": "e5b798188afc31f8d2f962e90962c42072bddd3c3b5b4105c17a2617cf3a98fb",
+    "output/local_table_20261106/verification/analysis/report.json": "0600cb4d10e2c929e7c150f33a35b872dcd66d929f38c6b12385b893ae0f100f"
+  },
+  "scope": "original verified near-field depth/axial parameters unchanged; separately measured bounded local table",
+  "registered_table": {
+    "normal": [
+      0.0034084637869394516,
+      -0.007359041609050432,
+      0.9999671128998594
+    ],
+    "offset_m": 0.024384293451498888,
+    "held_out_pass": true,
+    "held_out_max_residual_m": 0.0008400900604210518,
+    "reference": "rigid GP100 on tabletop, 2mm thickness",
+    "validation": "independent 50mm riser plus 2mm plate; all 88 corner projections",
+    "requires_fixed_base_and_table": true
+  },
+  "session_table_reference": {
+    "kind": "MEASURED_LOCAL_TABLE_REFERENCE",
+    "normal": [
+      -0.005478148976340293,
+      0.01908468818124422,
+      0.9998028628488806
+    ],
+    "offset_m": 0.005831248590433684,
+    "validation": "two stationary views plus one manual vertical height; no moved-pose validation",
+    "measured_vertical_height_m": 0.17500000000000002,
+    "predicted_vertical_heights_m": [
+      0.17343489643912852,
+      0.1735315607050722
+    ],
+    "reference_tcp_pose": [
+      [
+        -0.05948433781860664,
+        -0.9982291328681017,
+        0.0004602691381154658,
+        -0.008106056214831032
+      ],
+      [
+        -0.9980934499828567,
+        0.059468634854145136,
+        -0.016521094694455483,
+        0.29092837485850537
+      ],
+      [
+        0.016464466453568784,
+        -0.0014421379899204653,
+        -0.9998634114629945,
+        0.1620530434367005
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "maximum_horizontal_shift_m": 0.065,
+    "maximum_orientation_change_deg": 5.0,
+    "maximum_lifetime_s": 3600.0,
+    "physical_full_pose_verified": false,
+    "hardware_execution_permitted": false,
+    "created_wall_s": 1793930935.9122803,
+    "boot_id": "a2d31f9d-2b52-4254-802a-83c61e978ada",
+    "source_observations": [
+      "/home/liuzeqi/EAI/main/Go2_Codebase/manipulation/piper_l/output/local_table_20261106/reference",
+      "/home/liuzeqi/EAI/main/Go2_Codebase/manipulation/piper_l/output/local_table_20261106/verification"
+    ],
+    "manual_measurement_source": "operator reports current fingertip lowest point to table = 175.0mm"
+  }
+}

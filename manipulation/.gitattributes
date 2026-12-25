@@ -1,0 +1,10 @@
+# Store mesh binaries directly in Git (no Git LFS dependency)
+*.blend -text
+*.dae -text
+*.ply -text
+*.fbx -text
+*.glb -text
+*.obj -text
+*.png -text
+*.stl -text
+*.STL -text

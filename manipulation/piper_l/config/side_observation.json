@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "frame": "piper_l_base",
+  "convention": "Facing the arm's forward zero: +Y left, -Y right",
+  "ready_joints_deg": [
+    0.0,
+    61.0,
+    -6.0,
+    0.0,
+    -50.0,
+    0.0
+  ],
+  "coarse_joints_deg": {
+    "left": [
+      79.33606125128414,
+      68.35150024248004,
+      -67.00648231696009,
+      4.788676494886135,
+      72.26546551252733,
+      -13.173092624559935
+    ],
+    "right": [
+      -100.66393874669413,
+      68.35150023485417,
+      -67.00648229799081,
+      4.788676498354615,
+      72.26546547184361,
+      -13.17309262489469
+    ]
+  },
+  "unobserved_object_height_m": 0.08,
+  "purpose": "Fixed side TOP-DOWN coarse views only, initial acquisition before any object detection; never grasp coordinates",
+  "physical_side_motion_verified": false,
+  "go2_walking_verified": false,
+  "maximum_camera_down_angle_deg": 5.0,
+  "initial_scene": "config/initial_observation_scene.json",
+  "coarse_camera_pose_source": "Fixed workspace coverage cameras at (0,+/-0.35,0.40)m, optical axis down; PiPER IK + current hand-eye. Observation only, NOT object/grasp coordinates."
+}

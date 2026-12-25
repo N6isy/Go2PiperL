@@ -1,0 +1,26 @@
+{
+  "capture_unix_time": 1789011733.855514,
+  "front_device": "/dev/video4",
+  "wrist_device": "/dev/video10",
+  "image_size_px": [
+    640,
+    480
+  ],
+  "fps": 6,
+  "inner_corners_xy": [
+    11,
+    8
+  ],
+  "images": {
+    "front": {
+      "corners_detected": true,
+      "corner_count": 88,
+      "sha256": "30ac1cfc3261899e25c58618ca5cbf7c63ef62bc2c2dde87462187dc727a1b5d"
+    },
+    "wrist": {
+      "corners_detected": true,
+      "corner_count": 88,
+      "sha256": "70163607f64e81a958a5b0d2b5879e5b2ac77c40741fb269d554ab85a42847f9"
+    }
+  }
+}

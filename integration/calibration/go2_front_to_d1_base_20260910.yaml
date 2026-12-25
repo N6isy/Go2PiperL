@@ -1,0 +1,77 @@
+schema_version: 1
+calibration_id: go2_front_to_d1_base_20260910_recalibrated
+
+# Transform convention:
+#   p_base_link = R_base_from_front_optical * p_front_optical + translation_xyz_m
+# ROS TF equivalent:
+#   parent_frame: base_link
+#   child_frame: go2_front_camera_color_optical_frame
+transform:
+  parent_frame: base_link
+  child_frame: go2_front_camera_color_optical_frame
+  translation_xyz_m: [0.365216404321, 0.037316066345, 0.045620331537]
+  quaternion_xyzw: [0.578746792039, -0.543871270230, 0.446969109236, -0.411673180462]
+  rotation_matrix:
+    - [0.008845313615, -0.261517116320, 0.965158307377]
+    - [-0.997537895391, -0.069458467814, -0.009678249265]
+    - [0.069569445067, -0.962696379510, -0.261487615754]
+
+stereo_transform_wrist_optical_from_front_optical:
+  translation_xyz_m: [-0.014815501068, 0.038867869112, 0.444723067963]
+  rotation_matrix:
+    - [0.999821011938, 0.013713380430, -0.013034081664]
+    - [-0.015629517565, 0.986899302845, -0.160578592052]
+    - [0.010661250786, 0.160753566809, 0.986936993171]
+
+cameras:
+  front:
+    model: Intel RealSense D435I
+    serial_no: "243222071711"
+    image_size_px: [640, 480]
+    camera_matrix:
+      - [605.968688964844, 0.0, 326.953155517578]
+      - [0.0, 605.943115234375, 246.337158203125]
+      - [0.0, 0.0, 1.0]
+    distortion_coefficients: [0.0, 0.0, 0.0, 0.0, 0.0]
+  wrist:
+    model: Intel RealSense D435I
+    serial_no: "233622079350"
+    image_size_px: [640, 480]
+    camera_matrix:
+      - [608.784729003906, 0.0, 315.993377685547]
+      - [0.0, 608.35107421875, 251.670349121094]
+      - [0.0, 0.0, 1.0]
+    distortion_coefficients: [0.0, 0.0, 0.0, 0.0, 0.0]
+
+checkerboard:
+  squares_xy: [12, 9]
+  inner_corners_xy: [11, 8]
+  square_size_m: 0.006
+
+quality:
+  status: accepted_for_front_to_wrist_coarse_handoff
+  accepted_joint_views: 7
+  stereo_rms_px: 0.244703776
+  baseline_m: 0.446664099
+  six_to_seven_view_delta_translation_m: 0.000180
+  six_to_seven_view_delta_rotation_deg: 0.0595
+  board_center_chain_error_mean_m: 0.007976
+  board_center_chain_error_max_m: 0.009711
+  static_point_validation_limit_m: 0.025
+  calibration_image_chain_validation_passed: true
+  independent_workspace_marker_validation_passed: false
+  operator_accepted_checkerboard_chain_error: true
+  intended_use: coarse_target_seed_followed_by_wrist_camera_refinement
+  prohibited_use: open_loop_precision_grasp_from_front_camera_only
+
+provenance:
+  arm_serial_no: "D1095"
+  arm_pose_joint_degrees: [0.9, -91.0, 86.45, 6.9, 15.0, -2.75, 60.4]
+  wrist_handeye_source: manipulation/src/d1_bringup/config/real_machine.local.yaml
+  raw_views_1_to_7_persisted: true
+  dataset_path: integration/calibration/captures/20260910_dual_d435_recalibration
+  note: >-
+    Seven jointly accepted views, metadata, rejected attempts, and image hashes
+    are persisted in the dataset path. The arm remained motionless and disabled;
+    joint feedback was rechecked after capture. Publish this transform for RViz
+    static marker validation before enabling any automatic arm motion.

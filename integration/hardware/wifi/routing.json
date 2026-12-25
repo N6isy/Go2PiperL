@@ -1,0 +1,8 @@
+{
+  "laptop_ip": "192.168.123.111",
+  "laptop_interface": "wlp4s0",
+  "board_wifi_ip": "192.168.123.117",
+  "board_wifi_interface": "wlan0",
+  "board_internal_interface": "eth0",
+  "internal_peers": ["192.168.123.161"]
+}

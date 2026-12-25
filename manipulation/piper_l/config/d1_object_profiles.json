@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "source": "original D1 test-object physical dimensions and collision decomposition; NOT D1 tool poses",
+  "sources_sha256": {
+    "../src/d1_manipulation/config/observe_target.yaml": "fc2858a8533b93f178e3206c39aa4cd51a82c7f917123a7cdc8796cf70756d78",
+    "../src/d1_manipulation/src/bowl_pick_strategy.cpp": "5b14a7d7109d7c5ce56caa0aa114a3a57bd0f2d10a1834e49376400967c31eee",
+    "../src/d1_manipulation/src/zucchini_pick_strategy.cpp": "04f8c16dc0aee5ceffb83bf673a4005c964c9d2c1f0dd6b312dea735772ff355",
+    "../src/d1_description/urdf/d1_description.urdf": "a95bddbb258077a0713d8e4f44e7c668bcd9cfa130c6664a21e5feb9023632ee"
+  },
+  "objects": {
+    "yellow_cube": {
+      "height_m": 0.05,
+      "width_m": 0.05,
+      "shape": "box"
+    },
+    "bowl": {
+      "gripper_open_width_m": 0.06,
+      "gripper_close_width_m": 0.0,
+      "gripper_contact_min_width_m": 0.0013333334,
+      "gripper_contact_max_width_m": 0.025,
+      "gripper_width_source": "D1 bowl Joint6 open=0.03, close=0, held>0.0006666667; PiPER total aperture=2*Joint6; force and lift verification required",
+      "radius_m": 0.058,
+      "height_m": 0.05001143,
+      "wall_thickness_m": 0.004,
+      "bottom_radius_m": 0.039,
+      "bottom_cylinder_radius_m": 0.0405,
+      "bottom_thickness_m": 0.008,
+      "wall_bottom_z_m": 0.004,
+      "wall_top_z_m": 0.049,
+      "wall_segments": 12,
+      "shape": "hollow_bowl"
+    },
+    "zucchini": {
+      "gripper_open_width_m": 0.06,
+      "gripper_close_width_m": 0.006,
+      "gripper_contact_min_width_m": 0.007,
+      "gripper_contact_adaptation": "PiPER plush-zucchini deep firm clamp: 6mm command with 1N limit compresses soft body into 7..56mm contact band; >=0.5mm stall margin retained",
+      "gripper_contact_max_width_m": 0.056,
+      "gripper_width_source": "D1 Joint6 open=0.03, close=0.01, held>0.011; PiPER commands total aperture=2*Joint6",
+      "length_m": 0.15,
+      "width_m": 0.04,
+      "height_m": 0.03312,
+      "shape": "ellipsoid"
+    }
+  }
+}

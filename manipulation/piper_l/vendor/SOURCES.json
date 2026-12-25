@@ -1,0 +1,19 @@
+{
+  "retrieved_date": "2026-10-16",
+  "model_repository": "https://github.com/agilexrobotics/agx_arm_urdf",
+  "model_commit": "680fa925cd00db7e2628563d2edc5540963045de",
+  "ros_repository": "https://github.com/agilexrobotics/agx_arm_ros",
+  "ros_commit": "cf618ec0978d4e410728c2bdaf9ecf3b2e5e0252",
+  "sdk_repository": "https://github.com/agilexrobotics/pyAgxArm",
+  "sdk_reference_commit_not_installed": "d90e234ba8e408cfa964b38aa9120b3131fc9f85",
+  "sha256": {
+    "piper_l_description.urdf": "1f574537c104324a32db99973f51350e8e8a322755f0fc73045b5f565ddde803",
+    "agx_gripper_description.urdf": "e8ca1a5dad852e4afc88a56430b3f9a005b719c1c4fe648203b2bee0cff3b4c5",
+    "piper_l_with_gripper_description.xacro": "e0063b40a9de239524ae0da60d35e55f7486fd3edea52e78611a59f1507497cf",
+    "agx_arm.srdf.xacro": "a9fbd8a83f57e4e75687cba6c746bf7344a2ae03c4f83e82da4c23bed3a1418e"
+  },
+  "licenses": ["LICENSE.upstream", "LICENSE.agx_arm_ros"],
+  "mesh_scope": "piper_l arm+flange and agx_gripper collision STL only",
+  "not_included": ["full driver installation", "SDK installation", "measured Go2 mount", "measured hand-eye", "D435i collision geometry"],
+  "existing_geometry_dependency": "../src/d1_manipulation/python/d1_perception_adapter (explicit reusable pure geometry, not D1 control)"
+}

@@ -1,0 +1,56 @@
+{
+  "status": "REGISTERED_BY_STOCK_GRIPPER_GEOMETRY",
+  "source_assembly": "/home/liuzeqi/EAI/main/Go2_Codebase/相机支架_分享/相机支架",
+  "source_part": "part_00.obj",
+  "source_sha256": "3108dca10843fe3d5aa16d63d2f5d39a5e8be6bf641008097e6db2a304de6682",
+  "upstream_commit": "ac41fcbcdda598f01b51cf6175ed9a24d0dacadc",
+  "upstream_origin_xyz": "-0.002 -0.008 0",
+  "upstream_origin_rpy": "-1.57 0 0",
+  "chosen_axial_rotation_deg": 90,
+  "gripper_bounds_max_error_m": 0.0008783814086668618,
+  "flange_from_source": [
+    [
+      2.220446049250313e-16,
+      -0.0007963267107333194,
+      -0.9999996829318347,
+      0.008
+    ],
+    [
+      1.0,
+      1.768200498760296e-19,
+      2.2204453452175581e-16,
+      -0.0020000000000000018
+    ],
+    [
+      0.0,
+      -0.9999996829318347,
+      0.0007963267107333194,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "bracket_bounds_flange_m": [
+    [
+      -0.0896382032361566,
+      -0.03610811387057784,
+      0.002322688118734048
+    ],
+    [
+      -0.014571527344816218,
+      0.04562969840850479,
+      0.05094341197824008
+    ]
+  ],
+  "camera_center_discrepancy_m": 0.0046093794849219084,
+  "collision_padding_m": 0.002,
+  "collision_model": "convex hull of bracket only, padded2mm; hollow areas conservatively filled",
+  "compound_camera_and_gripper_parts_excluded": true,
+  "physical_alignment_precision_verified": false,
+  "cable_included": false,
+  "hardware_execution": false
+}

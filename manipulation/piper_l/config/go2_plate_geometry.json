@@ -1,0 +1,12 @@
+{
+  "length_m": 0.24,
+  "width_m": 0.16,
+  "thickness_m": 0.002,
+  "back_gap_m": 0.01,
+  "padding_per_face_m": 0.005,
+  "assumed_centered_on_arm_base_xy": true,
+  "support_columns_modelled": false,
+  "physical_arm_base_from_go2_base_transform_verified": false,
+  "source": "Operator reports: 240x160 mm plate, 10 mm back clearance, 2 mm thickness, PiPER base centered; supports are small bolts.",
+  "safety_scope": "operator-attended prototype assumption; spacers/cables not CAD-modeled"
+}

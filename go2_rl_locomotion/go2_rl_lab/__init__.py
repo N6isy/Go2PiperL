@@ -1,0 +1,35 @@
+"""Unitree Go2 EDU + 背负 PiPER-L 底层 RL 运控核心包（Phase 1 -> Phase 2 演进架构）。"""
+
+from .contract import (
+    ACTION_DIM,
+    ACTION_SCALE_12,
+    ARM_JOINT_NAMES,
+    COMMAND_DIM,
+    COMMAND_SCALE_5,
+    DEFAULT_BASE_HEIGHT_M,
+    DEFAULT_BODY_PITCH_RAD,
+    DEFAULT_LEG_Q_12,
+    HISTORY_LEN,
+    LEG_JOINT_NAMES,
+    SINGLE_OBS_DIM,
+    STOWED_ARM_Q_DEG,
+    STOWED_ARM_Q_RAD,
+    TOTAL_ACTOR_OBS_DIM,
+)
+
+__all__ = [
+    "ACTION_DIM",
+    "ACTION_SCALE_12",
+    "ARM_JOINT_NAMES",
+    "COMMAND_DIM",
+    "COMMAND_SCALE_5",
+    "DEFAULT_BASE_HEIGHT_M",
+    "DEFAULT_BODY_PITCH_RAD",
+    "DEFAULT_LEG_Q_12",
+    "HISTORY_LEN",
+    "LEG_JOINT_NAMES",
+    "SINGLE_OBS_DIM",
+    "STOWED_ARM_Q_DEG",
+    "STOWED_ARM_Q_RAD",
+    "TOTAL_ACTOR_OBS_DIM",
+]

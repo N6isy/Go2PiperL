@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "integration"))
+
+import rl_chassis_actions as rca  # noqa: E402
+from integration.open_trash.open_trash_mission import LiveGo2RobotAdapter  # noqa: E402
+
+
+def test_rl_forward_reverse_turn_servo_profiles():
+    prof = rca.RlServoProfile()
+
+    # Forward: stops at target - lead (0.30 - 0.055 = 0.245)
+    reached, vx, wz = rca.compute_rl_forward_step(0.10, 0.30, 0.05, prof)
+    assert not reached and vx == prof.forward_speed_mps and wz < 0.0
+    reached2, vx2, _ = rca.compute_rl_forward_step(0.246, 0.30, 0.0, prof)
+    assert reached2 and vx2 == 0.0
+
+    # Very short forward hop still moves slightly rather than instant zero
+    reached_s, vx_s, _ = rca.compute_rl_forward_step(0.0, 0.05, 0.0, prof)
+    assert not reached_s and vx_s >= 0.20
+
+    # Reverse: stops at target - lead (0.25 - 0.025 = 0.225)
+    r_rev, vx_rev, _ = rca.compute_rl_reverse_step(0.10, 0.25, 0.0, prof)
+    assert not r_rev and vx_rev == -prof.reverse_speed_mps
+    r_rev2, vx_rev2, _ = rca.compute_rl_reverse_step(0.226, 0.25, 0.0, prof)
+    assert r_rev2 and vx_rev2 == 0.0
+
+    # Turn: left (+), right (-), and stop within lead_deg (3.0 deg)
+    r_t1, wz_t1 = rca.compute_rl_turn_step(math.radians(25.0), prof)
+    assert not r_t1 and wz_t1 == prof.turn_speed_rps
+    r_t2, wz_t2 = rca.compute_rl_turn_step(math.radians(-8.0), prof)
+    assert not r_t2 and wz_t2 == -prof.turn_small_speed_rps
+    r_t3, wz_t3 = rca.compute_rl_turn_step(math.radians(2.5), prof)
+    assert r_t3 and wz_t3 == 0.0
+
+
+def test_extract_object_measurements_handles_targets_and_open_detections():
+    st_targets = {
+        "camera_ok": True,
+        "targets": [
+            {"class_name": "open_target", "body_x_m": 0.72, "body_y_m": -0.04, "bearing_deg": -3.1, "confidence": 0.85, "depth_m": 0.73}
+        ],
+    }
+    res1 = rca.extract_object_measurements(st_targets, {"open_target"})
+    assert len(res1) == 1 and abs(res1[0].body_x_m - 0.72) < 1e-6
+
+    st_open = {
+        "camera_ok": True,
+        "targets": [],
+        "open_detections": [
+            {"label": "plastic bottle", "body_xyz": [0.95, 0.10, 0.05], "confidence": 0.77}
+        ],
+    }
+    res2 = rca.extract_object_measurements(st_open, {"plastic bottle"})
+    assert len(res2) == 1 and res2[0].class_name == "plastic bottle" and res2[0].bearing_deg > 0.0
+    assert rca.extract_object_measurements(st_open, {"paper cup"}) == []
+
+
+def test_rl_chassis_dry_run_cli_and_shell_syntax():
+    for mode in ("back-off", "scan360", "approach", "face-basket", "dock-basket"):
+        p = subprocess.run(
+            ["/usr/bin/python3", str(REPO_ROOT / "integration" / "rl_chassis_actions.py"), "--mode", mode],
+            capture_output=True, text=True, check=False,
+        )
+        assert p.returncode == 0, p.stderr
+        assert f"mode={mode}" in p.stdout
+
+    sh = subprocess.run(
+        ["bash", "-n", str(REPO_ROOT / "integration" / "run_commissioning_return_only.sh")],
+        capture_output=True, text=True, check=False,
+    )
+    assert sh.returncode == 0, sh.stderr
+
+
+def test_open_trash_adapter_rl_backend_dry_run_and_preserved_hashes(tmp_path: Path):
+    adapter = LiveGo2RobotAdapter(
+        run_dir=tmp_path,
+        detector_state_file=tmp_path / "state.json",
+        go2_setup=Path("/tmp/unused.sh"),
+        mission_yaml=REPO_ROOT / "integration" / "config" / "real_mission.local.yaml",
+        dev_yoloe_wrist_url="http://127.0.0.1:18875/infer_wrist",
+        prompts_list=["plastic bottle"],
+        motion_backend="rl",
+        execute=False,
+    )
+    assert adapter.motion_backend == "rl"
+    assert adapter._ros_clean_env().get("GO2_MOTION_BACKEND") == "rl"
+    adapter.stand_up()
+    adapter.back_off_from_basket(0.25)
+    adapter.lie_down()
+
+    # Verify PiPER stationary scene / preserved hashes remain 100% untouched
+    sys.path.insert(0, str(REPO_ROOT / "manipulation" / "piper_l"))
+    import json
+    from piper_l_task.stationary_installation import require_stationary_scene
+
+    piper_root = REPO_ROOT / "manipulation" / "piper_l"
+    cfg = json.loads((piper_root / "config" / "go2_runtime.json").read_text(encoding="utf-8"))
+    cfg["_root"] = str(piper_root)
+    require_stationary_scene(cfg)
+
+
+def test_contract_with_real_front_yoloe_legacy_targets_and_basket_observation(tmp_path: Path):
+    import numpy as np
+    from basket_rgbd_detector import BasketObservation
+    # 1) Verify front_yoloe_detector._to_legacy_target schema without importing torch into ROS2 system python
+    det_src = (REPO_ROOT / "integration" / "open_trash" / "front_yoloe_detector.py").read_text(encoding="utf-8")
+    for key in ('"class_name":', '"body_x":', '"body_y":', '"bearing_deg":', '"depth_m":'):
+        assert key in det_src
+    compat_targets = [{
+        "class_name": "open_target",
+        "confidence": 0.88,
+        "body_x": 0.72,
+        "body_y": -0.03,
+        "body_z": 0.05,
+        "bearing_deg": -2.4,
+        "depth_m": 0.73,
+        "mask_pixels": 320,
+        "bbox_xyxy": [280, 210, 350, 310],
+        "source_label": "plastic bottle",
+        "track_id": "t1",
+    }]
+    open_dets = [{
+        "label": "plastic bottle",
+        "confidence": 0.88,
+        "body_x": 0.72,
+        "body_y": -0.03,
+        "body_z": 0.05,
+        "bearing_deg": -2.4,
+        "depth_m": 0.73,
+        "mask_pixels": 320,
+        "bbox_xyxy": [280, 210, 350, 310],
+        "track_id": "t1",
+    }]
+    state_payload = {"camera_ok": True, "targets": compat_targets, "open_detections": open_dets}
+    meas_list = rca.extract_object_measurements(state_payload, {"open_target"})
+    assert len(meas_list) == 1
+    assert meas_list[0].class_name == "open_target"
+    assert abs(meas_list[0].body_x_m - 0.72) < 1e-4
+    assert abs(meas_list[0].body_y_m - (-0.03)) < 1e-4
+
+    # 2) Real BasketObservation -> TargetMeasurement (including fills_lateral & fragment)
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    obs_full = BasketObservation(
+        bbox_xyxy=(0, 120, 639, 460), center_pixel=(320, 290), mask_pixels=50000,
+        area_fraction=0.35, depth_m=0.32, near_depth_m=0.29, safety_depth_m=0.28,
+        depth_spread_m=0.05, depth_pixels=1200, bearing_deg=1.2,
+        position_camera_m=(0.01, 0.02, 0.29), confidence=0.92, clipped=True, mask=mask,
+    )
+    tm_full = rca.basket_observation_to_measurement(obs_full)
+    assert tm_full.fills_lateral is True and tm_full.is_fragment is False
+
+    obs_frag = BasketObservation(
+        bbox_xyxy=(0, 120, 180, 460), center_pixel=(90, 290), mask_pixels=12000,
+        area_fraction=0.10, depth_m=0.60, near_depth_m=0.58, safety_depth_m=0.55,
+        depth_spread_m=0.05, depth_pixels=600, bearing_deg=24.0,
+        position_camera_m=(-0.2, 0.02, 0.58), confidence=0.85, clipped=True, mask=mask,
+    )
+    tm_frag = rca.basket_observation_to_measurement(obs_frag)
+    assert tm_frag.fills_lateral is False and tm_frag.is_fragment is True
+
+    # 3) _build_nav2_launch_cmd() works cleanly for both sport and rl without TypeError
+    for backend, expect_flag in (("sport", "speed:=0.14"), ("rl", "enable_motion_bridge:=false")):
+        ad = LiveGo2RobotAdapter(
+            run_dir=tmp_path,
+            detector_state_file=tmp_path / "state.json",
+            go2_setup=Path("/tmp/setup.sh"),
+            mission_yaml=REPO_ROOT / "integration" / "config" / "real_mission.local.yaml",
+            dev_yoloe_wrist_url="http://127.0.0.1:18875/infer_wrist",
+            prompts_list=["plastic bottle"],
+            motion_backend=backend,
+            execute=False,
+        )
+        cmd = ad._build_nav2_launch_cmd()
+        assert expect_flag in cmd and "return_to_drop_navigation.launch.py" in cmd
+
+    # 4) run_commissioning_return_only.sh cleanup sources GO2_SETUP before rl stop
+    sh_text = (REPO_ROOT / "integration" / "run_commissioning_return_only.sh").read_text(encoding="utf-8")
+    assert "GO2_SETUP" in sh_text and "rl_locomotion_bridge.py" in sh_text
+    assert 'rl_locomotion_bridge.py" --cli stop' in sh_text
+
+
+def test_dock_near_drop_guard_tiers():
+    # 1) 已抵近 (0.36 - 0.14 = 0.22 <= 0.25) 且跳测到 0.45m、正对 -> 立即停靠不盲推
+    kind, step = rca.evaluate_dock_near_drop_guard(0.36, 0.14, 0.45, 3.0)
+    assert kind == "STOP_CONVERGED" and step == 0.0
+    # 2) 中近距 (0.44 - 0.12 = 0.32 in (0.25, 0.34]) 且跳测远壁、正对 -> 限幅微补 0.08m 后停靠
+    kind2, step2 = rca.evaluate_dock_near_drop_guard(0.44, 0.12, 0.45, -4.0)
+    assert kind2 == "CREEP_AND_CONVERGE" and 0.05 <= step2 <= 0.08
+    # 3) 偏角过大 (>15deg) -> 严禁误判收敛，交给常规规划器纠偏
+    kind3, _ = rca.evaluate_dock_near_drop_guard(0.36, 0.14, 0.45, 22.0)
+    assert kind3 == "PASS"
+    # 4) 正常距离衰减未跳变 -> PASS
+    kind4, _ = rca.evaluate_dock_near_drop_guard(0.36, 0.14, 0.23, 2.0)
+    assert kind4 == "PASS"

@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "kind": "NEAR_FIELD_AXIAL_HEIGHT_CALIBRATION",
+  "camera_serial": "233622079350",
+  "color_intrinsics": {
+    "fx": 913.1771240234375,
+    "fy": 912.5266723632812,
+    "cx": 633.9900512695312,
+    "cy": 377.5055236816406,
+    "width": 1280,
+    "height": 720
+  },
+  "factory_depth_scale_m": 0.0010000000474974513,
+  "original_flange_from_camera_optical": [
+    [
+      0.03128761488092889,
+      0.9272785409176457,
+      0.37306245149675116,
+      -0.07408495135044904
+    ],
+    [
+      -0.999453238719064,
+      0.033017399889758034,
+      0.001753544553101226,
+      0.04025403030800738
+    ],
+    [
+      -0.01069152791021974,
+      -0.37291333961749507,
+      0.9278045766034565,
+      0.032050030095258225
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ],
+  "flange_from_camera_optical": [
+    [
+      0.03128761488092889,
+      0.9272785409176457,
+      0.37306245149675116,
+      -0.07408495135044904
+    ],
+    [
+      -0.999453238719064,
+      0.033017399889758034,
+      0.001753544553101226,
+      0.04025403030800738
+    ],
+    [
+      -0.01069152791021974,
+      -0.37291333961749507,
+      0.9278045766034565,
+      0.040868527948884376
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "axial_delta_m": 0.00881849785362615,
+  "depth_multiplier": 1.0228992166216002,
+  "valid_raw_depth_m": [
+    0.20900000992696732,
+    0.2690000127768144
+  ],
+  "maximum_tool_tilt_deg": 5,
+  "independent_height_pass": true,
+  "independent_depth_pass": true,
+  "original_numeric_held_out_pass": true,
+  "physical_full_pose_verified": false,
+  "latest_large_wrist_orientation_validation_pass": false,
+  "requires_unchanged_camera_mount": true,
+  "hardware_execution_permitted": false,
+  "manual_reference_height_mm": 156,
+  "height_validation_mm": [
+    156.90263631042882,
+    157.0184869557204
+  ],
+  "riser_reference_mm": 50,
+  "riser_observed_mm": 49.88414935470841,
+  "depth_validation": [
+    {
+      "observation": "anchor",
+      "used_to_fit": true,
+      "corrected_depth_minus_rgb_median_mm": 0.0,
+      "corrected_depth_error_p05_p95_mm": [
+        -0.7922721482251371,
+        0.8121583622208717
+      ]
+    },
+    {
+      "observation": "raised_50mm",
+      "used_to_fit": false,
+      "corrected_depth_minus_rgb_median_mm": -0.03130609999135725,
+      "corrected_depth_error_p05_p95_mm": [
+        -0.7242991928714804,
+        0.635245907546822
+      ]
+    }
+  ],
+  "numeric_held_out": {
+    "max_position_mm": 0.3046485561110132,
+    "max_rotation_deg": 0.10911166230944483
+  },
+  "source_sha256": {
+    "config/hand_eye_20261024.json": "9e9f5d887fe5273ceec75e669785cd5d40326f9a2a5aaa3b411ab23ec51fd8e6",
+    "config/tcp_nominal_stock.json": "6ef43bf9664e3b89b9714c07419401d451c5fa6dbc9b16f146ecb21aa2961ce6",
+    "output/big_board_34mm_20261104/axial_camera_hypothesis.json": "634d7cc6b8db31e5fae1e64dddaff09dbea876f511ff1d8b2be2c54683764a15",
+    "output/height_verify_20261104_215848/two_height_validation.json": "ecc51e33bb225275e06d7b19aa7cb83ee8a829c74578fadbba0fe92cdbb9b8a0",
+    "output/height_verify_20261104_215848/depth_scale_candidate.json": "2a1704c16d07f2a1938f3f7f56ea0ae39d4804e48ef8313d9e94ce4f25ae8919",
+    "output/height_verify_20261104_215848/original_dataset_axial_validation.json": "e2a762ee53fe34a601bf93be4b0a95bb3ba38476bd3dd2a7d45566cd3e46a6b7",
+    "output/height_verify_20261104_215848/anchor/sample.json": "c0c78d9ee839bec096e6c1fb52f1e8a5cf070b6a43a4c6b8070af13b00b6c180",
+    "output/height_verify_20261104_215848/anchor/camera_metadata.json": "bae7f4ef17fca2676d797f13318e48d8ddd65b50f07c3d865791119ee93a84f0",
+    "output/height_verify_20261104_215848/anchor/camera_snapshot.npz": "8ebaeaa722ac17516b7601decf351487b13d4850780843521f0f66862c344615",
+    "output/height_verify_20261104_215848/anchor_depth/result.json": "41090e52ead8dd5464c2b5ebd368ab5e1c37c5f874a96d23aafb6869b0734284",
+    "output/height_verify_20261104_215848/raised_50mm/sample.json": "699637ee6d7ccd1658b7fad6d3c9deecee8ed96054420a0790fdcd8bc882f1c5",
+    "output/height_verify_20261104_215848/raised_50mm/camera_metadata.json": "58fd48fc5a2dcc95a523d268c32c9a646d806e9579afb703d796838fbab14605",
+    "output/height_verify_20261104_215848/raised_50mm/camera_snapshot.npz": "f7349c05631920b8d7bbdaa7a6cece9ad2f46c9dc628973dda2e65a6d685804d",
+    "output/height_verify_20261104_215848/raised_depth/result.json": "41e5eff864d5b901e388824e82cba0c73c29cfec24488d6d68878b68a6449045",
+    "config/height_calibration_20261104_table.json": "6d9bd2ade94054b8711bbfde9eea6e336d384f65dfcc77510d06a4459a4261aa",
+    "tools/validate_rgbd_sensor_chain.py": "701fac98e9f5107a0f5cf32f3d94957374ef10c5a0bbeb9d1ec0e2c838e8d1ca",
+    "piper_l_task/rgbd_sensor_validation.py": "1b0b5658e1c0950b0782a49302002c6d18cf2ac88617173c6271d661d129bc7e",
+    "piper_l_task/support_normal.py": "93fefb573e9ab4831a478003ff7c2a768b0a47b8bab75b515363aa7f4557cb96",
+    "piper_l_task/tabletop.py": "30ab2f46dbdf7bc4d3c65d9d5a91568ee441f10aae4e7ad249d349062c3c77e8",
+    "piper_l_task/sensor_geometry.py": "ed7989d3bbd602e78bb7f31ec44916cb7a2fb11c349aeed311f3c4117ba5c36e",
+    "vendor/piper_l_description.urdf": "1f574537c104324a32db99973f51350e8e8a322755f0fc73045b5f565ddde803",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/start/sample.json": "18dbf5f3a6b99b1c302801149aff5e1b1817b66dea64ac7ee1d06662509ad64d",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/start/camera_metadata.json": "b25d22139dc2d75a5164989867329e0433065e7e9c09f6c5121b6d9171f8c23c",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/start/camera_snapshot.npz": "78628aaed41314a08461b2b7a175370581888231167db6adf44cc19d6724d9cf",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_outbound_sample/sample.json": "2b3fbb63712808ab3f8fb9d66b5e9ddc773f2e77bb233e384c9cdd65738f0ab4",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_outbound_sample/camera_metadata.json": "0103785cf6465c7cc3c7c36126f0037e19564a690ce23ef53b27a57a1bc8f518",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_outbound_sample/camera_snapshot.npz": "5ab0b33de5d5f01af488c2e74937d8e34480ca6d51151d0f2463d2d1b522e0fb",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_return_sample/sample.json": "0857e5d5919f814f6f53271beb90f2af414bb27454f4b566c1658ab6501166d5",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_return_sample/camera_metadata.json": "30e83129e2aa90c4b7278ef145c340730432f4a8d59f52ac57244dd7662c487a",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_03_return_sample/camera_snapshot.npz": "06dd0d5db0930b5d7f59fccb030cc09bce2b6f7bca44ff5697c92e33bfbeebe6",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_outbound_sample/sample.json": "193442027d710e0571e3d900d1bd0ccff626866f5913b130c38d931c9145436f",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_outbound_sample/camera_metadata.json": "6aa997ea0379ea4f242c1691a6e6e6ec9918a961d77fb590f767dfec0e924618",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_outbound_sample/camera_snapshot.npz": "fc8ef05e9bcc584fafad8fad654d4f97cdef1f2bfbbcbcf3c077821a90dd5219",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_return_sample/sample.json": "b247a4cd48872896f8a5769ce2333c82b20cc2ce2689763402370872d6688404",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_return_sample/camera_metadata.json": "68ad0560e9ac4afb35800f6b5943501175c1283c4469225e42254b458fedfcd1",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_04_return_sample/camera_snapshot.npz": "a51dcc4352403cfb5d76f3bbac2dfbd2998e8da2e11274446f880e8da452197d",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_outbound_sample/sample.json": "0dc99e8f1d4833b3cca5a5790fbc3922a68cc93b39a8c377d5fd583371f54a76",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_outbound_sample/camera_metadata.json": "e1cab3a574b87d05e4bd67641478b17e02d60127c1eb540dc01eab208c985f07",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_outbound_sample/camera_snapshot.npz": "fb641d91ab904f19262e4054d05486ab88b6aea03304dcb5206d947a6fb4a1c5",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_return_sample/sample.json": "ec2ecb6c0b8775c5293aecc7dd8a29e90f194230394d61f2db3154f3a090387e",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_return_sample/camera_metadata.json": "a54e8c364fccca7229f2025ba4c3fb094d61ace0e3f40adfc7cb1b5197517907",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_05_return_sample/camera_snapshot.npz": "f0c17be7101289cb1e3a02582c4ec89644281a521584f6d0cdcae44e86baccd2",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_outbound_sample/sample.json": "1aff3138efc62fc0fe4321c4c5539caa19657462c8272cbfbf8ab48624a5aa0d",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_outbound_sample/camera_metadata.json": "12a4c252025e64f6d13678a7a5b58ccbd9c4b045cf3dba4f52ae2ae447cacb4f",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_outbound_sample/camera_snapshot.npz": "7eefe07ef898fafbc1f4d76bea4d319119946f16dce2db95616c09139c70afff",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_return_sample/sample.json": "5c7bf2b6aa82f94d1ef4607400053474dc3fbf6cd0b2965186140b694b7f0119",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_return_sample/camera_metadata.json": "1210a31647285778e3723106d7f338127b11afac867923eef5866d3ee2b87504",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_06_return_sample/camera_snapshot.npz": "27e21d1cb9f629f5374e4818a0a8efc952a15f2074bc528b9d74382ea8fe1cbb",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_outbound_sample/sample.json": "e927ce8bb9718c0e856bcf7454311baa1750a5b4055610be6ef7eb1864f542df",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_outbound_sample/camera_metadata.json": "9fc8204525636fc36cd067d602e8bdfe7f1d6b8e14a5224374628e750f113257",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_outbound_sample/camera_snapshot.npz": "3447f559136b541d0de7df507ccc16ed52235bb87393ae3db4e3dec263605d2c",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_return_sample/sample.json": "055c234e08dbfa57ee7d2d80c20d87e282eba676d40b5c09ea25bcbb2f6b4798",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_return_sample/camera_metadata.json": "f829ab2f9f8cc9f5a9540b24aa6c1f0d6e534c8d74ae12fdcb83507751dea958",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_07_return_sample/camera_snapshot.npz": "fd5ce3e9322a3ed740849d68f88f35b2bc3c820d53f2ce7ed7c478d810d7bd06",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_outbound_sample/sample.json": "5cc1b6189be3d3f16f99a5b6cf7f0ef1d955b9d8bf2bc00a6a8ea05d0784a4e6",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_outbound_sample/camera_metadata.json": "074a2e661f4b8cf40e7afc5af5870b3054b44ec91c2aad34e586e1afd24ba3ba",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_outbound_sample/camera_snapshot.npz": "7abf3d009965fafd041e11f281c0d36d5039782992ce3d8dd425f4ca3ccfc667",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_return_sample/sample.json": "d678c8d3a8a588dc1da4128a04e9088d9e2f7438f3a07f2e4a5f1b8d91172a15",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_return_sample/camera_metadata.json": "6bea4f0c8b24e151a6474803d82b1951785ca47a810a08a917d75e6a9cd9cbc7",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_08_return_sample/camera_snapshot.npz": "a11ab0ddb9a74f5ac6c6d4be8ded51ee1824769ec5b21fbc17b9a1f64cde7b78",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_outbound_sample/sample.json": "e1e3b0b7551e6276c7cdd7c0cb416b234d57da9e9f8d5b172da056a51b124020",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_outbound_sample/camera_metadata.json": "0e631075360959c68010e1261a2323d6c20862eaca264070b0f184a0b0c151b7",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_outbound_sample/camera_snapshot.npz": "3938c98e861ba8383e0401c43802a7e03e3ec5d8c778364c8b0917ce9355b46d",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_return_sample/sample.json": "91a3e532f064d67712ccb01e5eaf873176e0fb11bba00ba5fa0c965ba1a308f5",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_return_sample/camera_metadata.json": "732f5fba8de87c2cf324936098439a37f14e04e2f6cb2c2480746c84ea204502",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_09_return_sample/camera_snapshot.npz": "82f3b91c4b51517f3fe5f301bf8fabd335ef0d0d6a3122e33234c5e53d06fb86",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_outbound_sample/sample.json": "b54e77e3eebe189bb780fb19797b05d250d5b5f0d0af10c9db9931463391d98d",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_outbound_sample/camera_metadata.json": "d6ea29c368e9037d47c6512042e52ceeba055e4cf75d5c2b1fe1811bf8e37f19",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_outbound_sample/camera_snapshot.npz": "091d0fa650677f0c38334e00e86c15f5899aec4d08e3d0ecbda2d31edcb252de",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_return_sample/sample.json": "08959a585eb966880d971d3e62a9cc7bf13bb16d1ae712cf830d4c2c7d31c038",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_return_sample/camera_metadata.json": "0f28d75874da8a3651ff53eccda2874b1c31d83383fcf4baa933100505f49678",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_10_return_sample/camera_snapshot.npz": "129b3c67e827fed121c7d1666075693eec6afd27230a09e1bd529564a3ee5aad",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_outbound_sample/sample.json": "b8f1a63ff95f0f9150818dc85e5e6e965fac1b0242bf46b0d7495b552f25fd30",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_outbound_sample/camera_metadata.json": "cf419652cd557d1dbdeb7e022e6678d7cd8ea184ccc6c0782fb84d94361671b2",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_outbound_sample/camera_snapshot.npz": "9729772ec6ccd596ab146283bebe1ae49bbfdf23f59a62daf29da70d50e1789b",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_return_sample/sample.json": "dd6acb3caf0f416c348a5d728c2a5061f57d5bc00c8c7b1624543e048c013496",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_return_sample/camera_metadata.json": "55409dbb653fd6ceb200e2f3d035004a34b4268f75fa658807978d17841b8409",
+    "output/hand_eye_workpose_reliable_20261104/acquisition/pose_11_return_sample/camera_snapshot.npz": "f7a10e1e4bec0b2e3d4e29678b433e2208358235f69a38775b6c466fed15629f",
+    "output/sensor_runtime_outline_evidence_20261111.json": "a9f94cd66968b480d0cafc4805b97a42f25dffd3bf5b19448cefaa9e11c6fe0b"
+  },
+  "scope": "unchanged verified near-field sensor parameters; support plane refitted per exposure; cross-pose qualification separate",
+  "support_plane_policy": "LIVE_RGBD",
+  "sensor_source_profile": "config/height_calibration_20261104_table.json",
+  "sensor_source_sha256": "6d9bd2ade94054b8711bbfde9eea6e336d384f65dfcc77510d06a4459a4261aa",
+  "normal_estimator": "factory_depth_orientation_calibrated_offset",
+  "rgbd_point_chain_validation": {
+    "file": "output/sensor_runtime_outline_evidence_20261111.json",
+    "sha256": "a9f94cd66968b480d0cafc4805b97a42f25dffd3bf5b19448cefaa9e11c6fe0b"
+  }
+}

@@ -1,0 +1,25 @@
+schema_version: 1
+validation_id: yellow_cube_20260910
+status: inconclusive_noncorresponding_surface_points
+attempts:
+  - id: attempt01
+    status: rejected
+    reason: wrist view was occluded and selected a yellow camera-adjacent strip
+  - id: attempt02
+    status: diagnostic_only
+    front_selected_object: yellow_cube
+    wrist_selected_object: yellow_cube
+    front_optical_point_xyz_m: [0.023204742456, 0.052252025315, 0.413000017405]
+    wrist_optical_point_xyz_m: [0.015042279345, -0.037842837663, 0.832000017166]
+    transformed_surface_point_delta_m: 0.069006670367
+    reason: >-
+      Each RGB-D sample is the median point of a visible yellow surface. The two
+      camera viewpoints observe different cube faces and therefore do not select
+      the same physical feature. This value contains cube surface-selection bias
+      and must not be interpreted as an extrinsic error.
+decision:
+  calibration_modified: false
+  accepted_evidence: >-
+    The traceable checkerboard result remains the quantitative calibration
+    evidence. Its seven-view centre-chain mean/max errors are 7.98/9.71 mm.
+

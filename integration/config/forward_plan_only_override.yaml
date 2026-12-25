@@ -1,0 +1,6 @@
+# Plan-only experiment. Never load this file in the motion-capable return launch.
+planner_server:
+  ros__parameters:
+    GridBased:
+      # Dubins has forward arcs only. The live return remains REEDS_SHEPP.
+      motion_model_for_search: DUBIN

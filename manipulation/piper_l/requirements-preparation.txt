@@ -1,0 +1,7 @@
+# Separate optional offline preparation + physics environment.
+# Do not install into the D1 production environment.
+-r requirements.txt
+scipy==1.14.1
+opencv-python==4.10.0.84
+mujoco==3.11.0
+PyYAML>=6
