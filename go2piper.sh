@@ -1,0 +1,550 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Go2 EDU (v19 RL) + PiPER-L 开放世界移动抓取 —— 单终端统一总控 CLI
+#
+# 目标：把原先需要手开 5~6 个终端、输入 12+ 条长命令的流程集成到 1 个终端，
+#       同时保留所有硬件动作的安全确认边界与全链路日志可观测性。
+#
+# 典型开机到关机完整流程（全程单终端）：
+#   1. ./go2piper.sh prepare        # 时钟/路由/无线转发/can0 + 板端双相机 + M4 监看台（不动硬件）
+#   2. ./go2piper.sh recover        # 确认卧倒空载后：机械臂使能回贴背平衡位 [0,61,-6,0,-50,0]°
+#   3. ./go2piper.sh up             # 单命令在 4 窗格 tmux 中按序拉起 T1~T4 + 监看台切 --rl
+#   4. ./go2piper.sh stand          # 过 M0 机械臂贴背硬联锁 -> RL 缓起进 RL_ACTIVE（待 RViz 对齐）
+#   5. ./go2piper.sh run 1          # 单件彩排（或 run 3 定额3件 / run sweep 全场清场）
+#   6. ./go2piper.sh down           # 先 RL 缓趴确认 PASSIVE -> 逆序安全停 T4->T3->T2->T1 + 监看台
+#   7. ./go2piper.sh down           # 逆序安全停 T4->T3->T2->T1(单次SIGINT保护退出) + 停监看台 -> 断电
+# ==============================================================================
+set -euo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+GO2_SETUP="/home/liuzeqi/EAI/go2/go2_ros2_nav/setup_go2_nav.sh"
+SYSTEM_PY="/usr/bin/python3"
+ISAACLAB_PY="/home/liuzeqi/miniconda3/envs/isaaclab/bin/python"
+
+BOARD_USER="${GO2_BOARD_USER:-lzq}"
+BOARD_IP="${GO2_BOARD_IP:-192.168.123.117}"
+BOARD_HOST="${GO2_BOARD_HOST:-${BOARD_USER}@${BOARD_IP}}"
+DEV_IP="${GO2_DEV_IP:-192.168.123.111}"
+RL_DOMAIN_ID="${GO2_RL_LOCAL_DOMAIN_ID:-10}"
+LOCAL_DDS_XML="$REPO_ROOT/integration/config/cyclonedds_local_lo.xml"
+BRIDGE_STATE_FILE="${GO2_RL_BRIDGE_STATE_FILE:-/tmp/go2_rl_bridge_state.json}"
+TMUX_SESSION="${GO2_PIPER_TMUX_SESSION:-go2piper_rl}"
+STACK_DIR="/tmp/go2piper_rl_stack"
+YOLOE_PORT="${GO2_YOLOE_PORT:-18875}"
+
+# 构造纯净无 conda 的 PATH（根治 rviz2 GLXContext / rclpy 版本冲突）
+clean_system_path() {
+  local out="" part=""
+  IFS=':' read -ra parts <<< "${PATH:-/usr/local/bin:/usr/bin:/bin}"
+  for part in "${parts[@]}"; do
+    [[ "$part" == *conda* || "$part" == *miniconda* || "$part" == *anaconda* ]] && continue
+    out="${out:+${out}:}${part}"
+  done
+  printf '%s\n' "${out:-/usr/local/bin:/usr/bin:/bin}"
+}
+
+is_rl_bridge_fresh() {
+  "$SYSTEM_PY" - "$BRIDGE_STATE_FILE" <<'PYEOF' 2>/dev/null
+import json, sys, time
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.is_file():
+    sys.exit(1)
+d = json.loads(p.read_text(encoding="utf-8"))
+age = time.time() - float(d.get("wall_ts", 0.0))
+sys.exit(0 if (d.get("tel_fresh") and 0.0 <= age <= 3.0) else 1)
+PYEOF
+}
+
+read_rl_bridge_field() {
+  local field="$1"
+  "$SYSTEM_PY" - "$BRIDGE_STATE_FILE" "$field" <<'PYEOF' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.is_file():
+    sys.exit(1)
+d = json.loads(p.read_text(encoding="utf-8"))
+v = d.get(sys.argv[2], "")
+print("" if v is None else v)
+PYEOF
+}
+
+run_in_rl_domain() {
+  local clean_path
+  clean_path="$(clean_system_path)"
+  env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_PROMPT_MODIFIER -u VIRTUAL_ENV -u PYTHONHOME -u PYTHONPATH \
+    PATH="$clean_path" \
+    /bin/bash --noprofile --norc -c "
+      set -eo pipefail
+      export UNITREE_NET_IFACE=lo
+      export ROS_DOMAIN_ID=\"$RL_DOMAIN_ID\"
+      set +u
+      source \"$GO2_SETUP\" >/dev/null
+      set -u
+      export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      export UNITREE_NET_IFACE=lo
+      export ROS_DOMAIN_ID=\"$RL_DOMAIN_ID\"
+      export CYCLONEDDS_URI=\"file://$LOCAL_DDS_XML\"
+      unset ROS_LOCALHOST_ONLY
+      $*
+    "
+}
+
+print_usage() {
+  cat <<'EOF'
+Go2 (v19 RL) + PiPER-L 单终端统一总控 CLI (./go2piper.sh)
+
+日常标准操作顺序（全程只需 1 个终端）：
+  ./go2piper.sh prepare                 开机准备：板端时钟/无线/can0 + 双相机 + M4 监看台（不动硬件）
+  ./go2piper.sh recover                 【会动臂】确认卧倒空载后：机械臂使能回贴背平衡位 [0,61,-6,0,-50,0]°
+  ./go2piper.sh up [--no-rviz]          一键拉起 RL 四联后台 (T1板端RL -> T2雷达中继 -> T3桥接 -> T4定位) + 监看台切 --rl
+  ./go2piper.sh stand                   【会起身】过 M0 贴背硬联锁 -> RL 缓起进 RL_ACTIVE（等 RViz 激光对齐）
+  ./go2piper.sh run [1|3|sweep|<N>]     【会行走抓取】运行开放世界抓取（默认 1 件彩排；0 或 sweep 为全场清场）
+  ./go2piper.sh park                    【会动臂】确认已趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
+  ./go2piper.sh down                    【安全收尾】若未趴稳先缓趴 -> 逆序停 T4/T3/T2/T1 -> 停监看台 -> 断电提醒
+
+常用辅助与单测命令：
+  ./go2piper.sh lie                     【会缓趴】安全缓趴回 PASSIVE 并核验四小腿趴稳
+  ./go2piper.sh grasp "<英文提示>" [--hover-only]
+                                        【卧倒单抓】开放词汇正前方单件抓取（自动拉起/复用 :18875 YOLOE）
+  ./go2piper.sh status                  纯只读体检：tmux 四路、RL 倾角/电量/温度、PiPER 贴背联锁、相机与 YOLOE
+  ./go2piper.sh logs                    进入 4 分屏 tmux 实时查看 T1/T2/T3/T4 日志（Ctrl+B 后按 D 脱离）
+  ./go2piper.sh stock                   退出 RL 并恢复板端原厂 SportMode
+  ./go2piper.sh help                    显示本帮助
+EOF
+}
+
+cmd_prepare() {
+  echo "===================================================================="
+  echo "[1/3] 同步板端时钟、清理冲突路由、拉起无线 DDS 转发与 can0..."
+  echo "===================================================================="
+  (cd "$REPO_ROOT/manipulation/piper_l" && bash run_go2_host_prepare.sh --transport wireless)
+
+  echo "===================================================================="
+  echo "[2/3] 拉起板端双相机 (:5601/:18866) 与机械臂监视 (:18868)..."
+  echo "===================================================================="
+  local backend="sport"
+  if is_rl_bridge_fresh; then
+    backend="rl"
+  fi
+  (cd "$REPO_ROOT/manipulation/piper_l" && GO2_MOTION_BACKEND="$backend" bash run_go2.sh start --transport wireless)
+  (cd "$REPO_ROOT/manipulation/piper_l" && GO2_MOTION_BACKEND="$backend" bash run_go2.sh status --transport wireless)
+
+  echo "===================================================================="
+  echo "[3/3] 启动 M4 实时任务监看台 (http://127.0.0.1:8765)..."
+  echo "===================================================================="
+  local dash_flag="--wireless"
+  [[ "$backend" != "rl" ]] || dash_flag="--rl"
+  (cd "$REPO_ROOT/integration" && GO2_MOTION_BACKEND="$backend" bash run_task_dashboard.sh --start "$dash_flag")
+
+  echo ""
+  echo "✅ [prepare 完成] 监看台: http://127.0.0.1:8765 | 腕相机: http://127.0.0.1:18866 | 监视: http://127.0.0.1:18868"
+  echo "👉 下一步（确认 Go2 卧倒静止、夹爪空载、非示教模式后）：./go2piper.sh recover"
+}
+
+cmd_recover() {
+  local backend="sport"
+  if is_rl_bridge_fresh; then
+    backend="rl"
+  fi
+  echo "[recover] 检测到当前后端: ${backend} -> 机械臂使能回贴背平衡位 [0°, 61°, -6°, 0°, -50°, 0°]..."
+  (cd "$REPO_ROOT/manipulation/piper_l" && \
+    GO2_MOTION_BACKEND="$backend" bash run_go2.sh recover --transport wireless --execute --confirm ATTENDED_GO2_PIPER "$@")
+  echo "✅ [recover 完成] 机械臂已回贴背平衡折叠位。"
+  if [[ "$backend" != "rl" ]]; then
+    echo "👉 下一步：./go2piper.sh up"
+  fi
+}
+
+cmd_up() {
+  local use_rviz="true"
+  while (( $# > 0 )); do
+    case "$1" in
+      --no-rviz) use_rviz="false"; shift ;;
+      --rviz) use_rviz="true"; shift ;;
+      *) echo "未知参数: $1（支持 --no-rviz）" >&2; exit 2 ;;
+    esac
+  done
+
+  command -v tmux >/dev/null 2>&1 || { echo "[ERROR] 未安装 tmux，请先 sudo apt install tmux" >&2; exit 2; }
+  [[ -r "$GO2_SETUP" ]] || { echo "[ERROR] 缺少 ROS 2 环境脚本: $GO2_SETUP" >&2; exit 2; }
+
+  if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    echo "[INFO] RL 四联后台会话 '$TMUX_SESSION' 已在运行，避免重复启动冲突实例。"
+    echo "       查看日志: ./go2piper.sh logs | 查看状态: ./go2piper.sh status | 安全关闭: ./go2piper.sh down"
+    exit 0
+  fi
+
+  local ts log_dir clean_path
+  ts="$(date +%Y%m%d_%H%M%S)"
+  log_dir="$STACK_DIR/logs/$ts"
+  mkdir -p "$log_dir"
+  ln -sfn "$log_dir" "$STACK_DIR/latest"
+  clean_path="$(clean_system_path)"
+
+  # 生成 4 路启动包装脚本，确保环境变量完全纯净无 conda 污染且全程 tee 落盘
+  cat >"$log_dir/t1_board_rl.sh" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+echo "[T1] 连接板端 $BOARD_HOST 启动 500Hz v19 RL 控制器..."
+ssh -t -S none -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.123.18 "$BOARD_HOST" \
+  "cd /home/lzq/Project/go2_rl_deploy && bash scripts/run_rl_ctrl.sh" 2>&1 | tee "$log_dir/t1_board_rl.log"
+echo "[T1] 进程已退出，按 Enter 关闭窗格。"
+EOF
+
+  cat >"$log_dir/t2_utlidar_relay.sh" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="$clean_path"
+unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PROMPT_MODIFIER VIRTUAL_ENV PYTHONHOME PYTHONPATH
+set +u; source "$GO2_SETUP"; set -u
+echo "[T2] 启动只读雷达双域中继 (Domain 0 -> TCP 19015 -> Domain $RL_DOMAIN_ID lo)..."
+"$SYSTEM_PY" -u "$REPO_ROOT/integration/rl_utlidar_relay.py" 2>&1 | tee "$log_dir/t2_utlidar_relay.log"
+EOF
+
+  cat >"$log_dir/t3_rl_bridge.sh" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="$clean_path"
+unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PROMPT_MODIFIER VIRTUAL_ENV PYTHONHOME PYTHONPATH
+export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID="$RL_DOMAIN_ID"
+set +u; source "$GO2_SETUP"; set -u
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID="$RL_DOMAIN_ID"
+export CYCLONEDDS_URI="file://$LOCAL_DDS_XML"
+unset ROS_LOCALHOST_ONLY
+echo "[T3] 启动 RL ROS2<->UDP 桥接器 (board=$BOARD_IP, Domain $RL_DOMAIN_ID lo)..."
+"$SYSTEM_PY" -u "$REPO_ROOT/integration/rl_locomotion_bridge.py" --board-ip "$BOARD_IP" 2>&1 | tee "$log_dir/t3_rl_bridge.log"
+EOF
+
+  cat >"$log_dir/t4_localization.sh" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="$clean_path"
+unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PROMPT_MODIFIER VIRTUAL_ENV PYTHONHOME PYTHONPATH
+export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID="$RL_DOMAIN_ID"
+set +u; source "$GO2_SETUP"; set -u
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID="$RL_DOMAIN_ID"
+export CYCLONEDDS_URI="file://$LOCAL_DDS_XML"
+unset ROS_LOCALHOST_ONLY
+echo "[T4] 启动 lab_full_v1 纯定位 (use_rl_odom:=true use_rviz:=$use_rviz, Domain $RL_DOMAIN_ID lo)..."
+cd "$REPO_ROOT/integration"
+ros2 launch "$REPO_ROOT/integration/front_basket_localization.launch.py" use_rl_odom:=true use_rviz:="$use_rviz" 2>&1 | tee "$log_dir/t4_localization.log"
+EOF
+  chmod +x "$log_dir"/t*.sh
+
+  echo "===================================================================="
+  echo "[up] 正在创建 4 窗格 tmux 会话 '$TMUX_SESSION'（日志: $log_dir）"
+  echo "===================================================================="
+
+  # 1) 启动 T1（板端 500Hz RL）
+  tmux new-session -d -s "$TMUX_SESSION" -n "rl_stack" "bash '$log_dir/t1_board_rl.sh'"
+  tmux set-option -t "$TMUX_SESSION" pane-border-status top >/dev/null 2>&1 || true
+  tmux set-option -t "$TMUX_SESSION" remain-on-exit on >/dev/null 2>&1 || true
+  tmux select-pane -t "${TMUX_SESSION}:0.0" -T "T1:板端500Hz_RL"
+  echo "  [1/4] T1 板端 500Hz go2_rl_ctrl 已拉起，等待板端初始化 (2.0s)..."
+  sleep 2.0
+
+  # 2) 启动 T2（雷达双域中继）并等待 TCP 19015 监听
+  tmux split-window -h -t "${TMUX_SESSION}:0.0" "bash '$log_dir/t2_utlidar_relay.sh'"
+  tmux select-pane -t "${TMUX_SESSION}:0.1" -T "T2:雷达双域中继"
+  echo "  [2/4] T2 雷达双域中继已拉起，等待 127.0.0.1:19015 就绪..."
+  local t2_ok=false
+  for _ in $(seq 1 20); do
+    if "$SYSTEM_PY" -c "import socket; s=socket.create_connection(('127.0.0.1',19015),0.2); s.close()" 2>/dev/null; then
+      t2_ok=true
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "$t2_ok" == true ]]; then
+    echo "        ✅ T2 雷达中继端口 19015 已就绪"
+  else
+    echo "        ⚠️  T2 端口 19015 在 10s 内未响应，请稍后运行 ./go2piper.sh logs 检查 T2"
+  fi
+
+  # 3) 启动 T3（RL UDP↔ROS2 桥接）并强等 tel_fresh=true
+  tmux split-window -v -t "${TMUX_SESSION}:0.0" "bash '$log_dir/t3_rl_bridge.sh'"
+  tmux select-pane -t "${TMUX_SESSION}:0.2" -T "T3:RL桥接(Domain${RL_DOMAIN_ID})"
+  echo "  [3/4] T3 RL 桥接器已拉起，等待板端 UDP 遥测 (tel_fresh=true)..."
+  local t3_ok=false
+  for _ in $(seq 1 30); do
+    if is_rl_bridge_fresh; then
+      t3_ok=true
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "$t3_ok" != true ]]; then
+    echo "  ❌ [ERROR] 15s 内未收到板端 RL 遥测！请运行 ./go2piper.sh logs 检查 T1/T3 报错。" >&2
+    exit 1
+  fi
+  local fsm soc pv tilt
+  fsm="$(read_rl_bridge_field fsm_name)"
+  soc="$(read_rl_bridge_field soc)"
+  pv="$(read_rl_bridge_field power_v)"
+  tilt="$(read_rl_bridge_field tilt_deg)"
+  echo "        ✅ T3 RL 遥测已连通: fsm=${fsm} | soc=${soc}% | V=${pv}V | tilt=${tilt}°"
+
+  # 4) 启动 T4（lab_full_v1 纯定位 + RViz）
+  tmux split-window -v -t "${TMUX_SESSION}:0.1" "bash '$log_dir/t4_localization.sh'"
+  tmux select-pane -t "${TMUX_SESSION}:0.3" -T "T4:纯定位+RViz(Domain${RL_DOMAIN_ID})"
+  tmux select-layout -t "${TMUX_SESSION}:0" tiled >/dev/null 2>&1 || true
+  echo "  [4/4] T4 lab_full_v1 纯定位已拉起 (use_rl_odom:=true, use_rviz:=$use_rviz)"
+
+  # 5) 确保 M4 监看台处于 --rl (Domain 10 / lo) 隔离域，以实时显示 2D 战术地图
+  echo "  [5/5] 切换/确认 M4 监看台运行在 --rl (Domain ${RL_DOMAIN_ID} / lo) 隔离域..."
+  (cd "$REPO_ROOT/integration" && GO2_MOTION_BACKEND=rl bash run_task_dashboard.sh --start --rl)
+
+  echo ""
+  echo "✅ [up 完成] 四联后台与 M4 监看台 (http://127.0.0.1:8765) 已全部就绪！"
+  echo "👉 查看 4 路实时日志: ./go2piper.sh logs （退出查看按 Ctrl+B 再按 D）"
+  echo "👉 下一步（确认周围清空、机械臂已贴背）：./go2piper.sh stand"
+}
+
+cmd_stand() {
+  is_rl_bridge_fresh || { echo "[ERROR] RL 桥接未就绪，请先运行 ./go2piper.sh up" >&2; exit 1; }
+  echo "[stand] 正在执行 M0 机械臂贴背硬联锁检查并 RL 缓起进入 RL_ACTIVE..."
+  run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli stand"
+  sleep 2
+  run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli status"
+  echo "✅ [stand 完成] 请确认 RViz 实时激光点云与 lab_full_v1 墙体对齐后，执行 ./go2piper.sh run 1"
+}
+
+cmd_lie() {
+  is_rl_bridge_fresh || { echo "[ERROR] RL 桥接未就绪" >&2; exit 1; }
+  echo "[lie] 正在执行 RL 安全缓趴并核验 PASSIVE + 四小腿趴稳..."
+  run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli lie"
+  echo "✅ [lie 完成] Go2 已确认处于 PASSIVE 趴稳态。"
+}
+
+cmd_run() {
+  local target_arg="${1:-1}"
+  if (( $# > 0 )); then shift; fi
+  local target_count="$target_arg"
+  if [[ "$target_arg" == "sweep" || "$target_arg" == "all" ]]; then
+    target_count="0"
+  fi
+  if ! [[ "$target_count" =~ ^[0-9]+$ ]]; then
+    echo "用法: ./go2piper.sh run [1|3|sweep|<非负整数>] [额外透传参数...]" >&2
+    exit 2
+  fi
+
+  if ! is_rl_bridge_fresh; then
+    echo "[ERROR] RL 桥接遥测未就绪！请先运行 ./go2piper.sh up" >&2
+    exit 1
+  fi
+  local fsm
+  fsm="$(read_rl_bridge_field fsm_name)"
+  if [[ "$fsm" != "RL_ACTIVE" ]]; then
+    echo "[BLOCKED] 当前 RL 底盘处于 '${fsm}'（非 RL_ACTIVE），fresh_lidar_cloud 在卧倒态会冻结 /scan！" >&2
+    echo "👉 请先运行: ./go2piper.sh stand" >&2
+    echo "   确认 RViz 激光刷新对齐后，再运行: ./go2piper.sh run ${target_arg}" >&2
+    exit 2
+  fi
+
+  echo "[run] 启动开放世界抓取任务 (backend=rl, target_count=${target_count})..."
+  exec bash "$REPO_ROOT/integration/open_trash/run_open_trash_mission.sh" \
+    --motion-backend rl \
+    --target-count "$target_count" \
+    --execute --confirm OPEN_TRASH_MISSION "$@"
+}
+
+cmd_grasp() {
+  if (( $# < 1 )); then
+    echo "用法: ./go2piper.sh grasp \"<英文提示词，如 crumpled paper ball>\" [--hover-only] [其他 run_go2.sh 参数]" >&2
+    exit 2
+  fi
+  local prompt="$1"; shift
+  local obj_slug
+  obj_slug="$(printf '%s' "$prompt" | tr '[:upper:] ' '[:lower:]_' | tr -cd 'a-z0-9_')"
+  [[ -n "$obj_slug" ]] || obj_slug="open_target"
+
+  if ! curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1; then
+    echo "[grasp] 本机 :${YOLOE_PORT} YOLOE 服务未运行，正在后台拉起..."
+    mkdir -p "$STACK_DIR"
+    nohup "$ISAACLAB_PY" "$REPO_ROOT/vision/open_vocab_yoloe_server.py" \
+      --config "$REPO_ROOT/vision/config/open_trash_prompts.yaml" --host 0.0.0.0 --port "$YOLOE_PORT" \
+      >"$STACK_DIR/yoloe_server.log" 2>&1 </dev/null &
+    for _ in $(seq 1 40); do
+      curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1 && break
+      sleep 0.5
+    done
+    curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1 || {
+      echo "[ERROR] YOLOE 服务启动失败，请查看 $STACK_DIR/yoloe_server.log" >&2
+      exit 2
+    }
+  fi
+
+  local backend="sport"
+  is_rl_bridge_fresh && backend="rl"
+  echo "[grasp] 卧倒正前方开放词汇单抓: prompt='${prompt}' (slug=${obj_slug}, backend=${backend})"
+  (cd "$REPO_ROOT/manipulation/piper_l" && \
+    GO2_MOTION_BACKEND="$backend" bash run_go2.sh start --transport wireless --fast-prepare \
+      --grasp-backend grasp6dof --grasp-mode auto_geometry \
+      --vision-backend dev_yoloe --vision-url "http://${DEV_IP}:${YOLOE_PORT}/infer_wrist" \
+      --target-prompt "$prompt" --object "$obj_slug" \
+      --side front --sdk-checked-waypoints --execute --confirm ATTENDED_GO2_PIPER "$@")
+}
+
+cmd_status() {
+  echo "==================== Go2 + PiPER-L 系统只读体检 ===================="
+  if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    echo "[tmux 会话] '$TMUX_SESSION' 运行中："
+    tmux list-panes -t "${TMUX_SESSION}:0" -F "  - Pane #{pane_index} (#{pane_title}): pid=#{pane_pid} dead=#{pane_dead}"
+  else
+    echo "[tmux 会话] '$TMUX_SESSION' 未运行"
+  fi
+
+  echo "[RL 桥接遥测]"
+  "$SYSTEM_PY" - "$BRIDGE_STATE_FILE" <<'PYEOF'
+import json, sys, time
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.is_file():
+    print("  未发现 /tmp/go2_rl_bridge_state.json（RL 桥接未运行）")
+else:
+    d = json.loads(p.read_text(encoding="utf-8"))
+    age = time.time() - float(d.get("wall_ts", 0.0))
+    fresh = bool(d.get("tel_fresh")) and 0.0 <= age <= 3.0
+    print(f"  fresh={fresh} (age={age:.2f}s) | fsm={d.get('fsm_name')} | tilt={d.get('tilt_deg', 0):.1f}° | soc={d.get('soc')}% | V={d.get('power_v', 0):.2f}V | max_temp={d.get('max_temp')}°C | prone={d.get('prone_verified')}")
+PYEOF
+
+  echo "[PiPER-L 贴背安全联锁]"
+  if "$SYSTEM_PY" "$REPO_ROOT/integration/piper_return_guard.py" --check-piper-carry 2>&1 | sed 's/^/  /'; then
+    :
+  fi
+
+  echo "[监看台 & 视觉服务]"
+  bash "$REPO_ROOT/integration/run_task_dashboard.sh" --status | sed 's/^/  /'
+  if curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1; then
+    echo "  YOLOE :${YOLOE_PORT} = 在线"
+  else
+    echo "  YOLOE :${YOLOE_PORT} = 未启动（run/grasp 时会自动拉起）"
+  fi
+  echo "===================================================================="
+}
+
+cmd_logs() {
+  if ! tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    echo "[INFO] 会话 '$TMUX_SESSION' 未在运行。"
+    if [[ -L "$STACK_DIR/latest" ]]; then
+      echo "       最近一次日志目录: $(readlink -f "$STACK_DIR/latest")"
+    fi
+    exit 1
+  fi
+  echo "即将进入 4 窗格实时日志界面（按 Ctrl+B 后再按 D 可安全脱离，不影响后台运行）..."
+  sleep 0.6
+  exec tmux attach-session -t "$TMUX_SESSION"
+}
+
+cmd_down() {
+  echo "===================================================================="
+  echo "[down] 正在按安全逆序关闭 RL 底座与监看台..."
+  echo "===================================================================="
+  if is_rl_bridge_fresh; then
+    local fsm
+    fsm="$(read_rl_bridge_field fsm_name)"
+    if [[ "$fsm" != "PASSIVE" ]]; then
+      echo "  [1/4] 检测到 Go2 当前处于 '$fsm'，先执行 RL 安全缓趴确认 PASSIVE..."
+      run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli lie" || {
+        echo "  ⚠️  缓趴回执异常，请手握遥控器确认 Go2 已趴稳再按 Enter 继续停止后台（或 Ctrl+C 取消）" >&2
+        read -r _
+      }
+    else
+      echo "  [1/4] Go2 已确认处于 PASSIVE 趴稳态。"
+    fi
+  else
+    echo "  [1/4] RL 桥接未在线，跳过缓趴指令。"
+  fi
+
+  if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    echo "  [2/4] 按安全逆序关闭 T4(纯定位) -> T3(RL桥接) -> T2(雷达中继)..."
+    tmux send-keys -t "${TMUX_SESSION}:0.3" C-c 2>/dev/null || true
+    sleep 1.5
+    tmux send-keys -t "${TMUX_SESSION}:0.2" C-c 2>/dev/null || true
+    sleep 1.0
+    tmux send-keys -t "${TMUX_SESSION}:0.1" C-c 2>/dev/null || true
+    sleep 1.0
+    echo "  [3/4] 向 T1(板端 500Hz RL) 发送单次 SIGINT 触发板端保护退出 (等待 3.5s)..."
+    tmux send-keys -t "${TMUX_SESSION}:0.0" C-c 2>/dev/null || true
+    sleep 3.5
+    tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+  else
+    echo "  [2/4] tmux 会话 '$TMUX_SESSION' 未运行，无需清理。"
+  fi
+
+  echo "  [4/4] 停止本机任务监看台 (:8765)..."
+  (cd "$REPO_ROOT/integration" && bash run_task_dashboard.sh --stop) || true
+
+  echo ""
+  echo "✅ [down 完成] RL 四联后台与监看台已全部安全退出。"
+  echo "👉 若刚才已执行过 ./go2piper.sh park，现在即可按顺序安全断电（先关 Go2 主电源 -> 再拉断空开）；"
+  echo "   若尚未收纳机械臂，请先执行 ./go2piper.sh stock 恢复原厂态后再执行 ./go2piper.sh park。"
+}
+
+cmd_park() {
+  local backend="sport"
+  if is_rl_bridge_fresh; then
+    backend="rl"
+    local fsm
+    fsm="$(read_rl_bridge_field fsm_name)"
+    if [[ "$fsm" != "PASSIVE" ]]; then
+      echo "[BLOCKED] Go2 当前处于 '${fsm}'（非 PASSIVE），禁止在站立状态执行机械臂关机收纳！" >&2
+      echo "👉 请先运行 ./go2piper.sh lie 缓趴到位，再运行 ./go2piper.sh park。" >&2
+      exit 2
+    fi
+  fi
+  echo "[park] 已确认 Go2 卧倒静止、请确保夹爪空载且非示教模式；8% 柔速收纳至 [0°, 1°, -1°, 0°, 27°, 0°] (backend=${backend})..."
+  (cd "$REPO_ROOT/manipulation/piper_l" && \
+    GO2_MOTION_BACKEND="$backend" bash run_go2.sh park --transport wireless --execute --confirm ATTENDED_GO2_PIPER "$@")
+  echo "[park] 正在停止板端相机服务..."
+  (cd "$REPO_ROOT/manipulation/piper_l" && bash run_go2.sh stop --transport wireless) || true
+  echo ""
+  echo "✅ [park 完成] 机械臂已靠稳且板端相机已停止。"
+  if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    echo "👉 下一步（安全关闭 RL 后台与监看台）：./go2piper.sh down"
+  else
+    echo "👉 现在请按以下顺序安全断电："
+    echo "   1. 先关闭 Go2 整机电源，等待机身与 Orin 扩展坞指示灯完全熄灭；"
+    echo "   2. 再将施耐德直流空开拉至 OFF。"
+  fi
+}
+
+cmd_stock() {
+  echo "[stock] 先安全关闭本地 RL 底座..."
+  cmd_down
+  echo "[stock] 调用板端 switch_to_stock_sportmode.sh 恢复原厂 SportMode..."
+  ssh -t -S none -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.123.18 "$BOARD_HOST" \
+    "cd /home/lzq/Project/go2_rl_deploy && bash scripts/switch_to_stock_sportmode.sh"
+  echo "✅ [stock 完成] 板端已恢复原厂 SportMode。"
+}
+
+main() {
+  local cmd="${1:-help}"
+  if (( $# > 0 )); then shift; fi
+  case "$cmd" in
+    prepare) cmd_prepare "$@" ;;
+    recover) cmd_recover "$@" ;;
+    up) cmd_up "$@" ;;
+    stand) cmd_stand "$@" ;;
+    lie) cmd_lie "$@" ;;
+    run) cmd_run "$@" ;;
+    grasp) cmd_grasp "$@" ;;
+    status) cmd_status "$@" ;;
+    logs|attach) cmd_logs "$@" ;;
+    down) cmd_down "$@" ;;
+    park) cmd_park "$@" ;;
+    stock) cmd_stock "$@" ;;
+    -h|--help|help) print_usage ;;
+    *)
+      echo "未知子命令: $cmd" >&2
+      print_usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

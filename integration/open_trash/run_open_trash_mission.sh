@@ -62,7 +62,11 @@ if [[ "$IS_DRY_RUN" != true ]]; then
   if ! GO2_TASK_RGBD_RELAY="$RELAY_ADDR" "$SYSTEM_PY" "$REPO_ROOT/integration/wait_front_rgbd_ready.py" --timeout 2 >/dev/null 2>&1; then
     echo "[OPEN-TRASH] 正在启动/复用板端双相机 (:5601) 与本机监看中继 ($RELAY_ADDR)..."
     GO2_MOTION_BACKEND="$MOTION_BACKEND" bash "$REPO_ROOT/manipulation/piper_l/run_go2.sh" start --transport wireless
-    bash "$REPO_ROOT/integration/run_task_dashboard.sh" --open-once --wireless \
+    DASH_NET_FLAG="--wireless"
+    if [[ "$MOTION_BACKEND" == "rl" || "$MOTION_BACKEND" == "RL" ]]; then
+      DASH_NET_FLAG="--rl"
+    fi
+    GO2_MOTION_BACKEND="$MOTION_BACKEND" bash "$REPO_ROOT/integration/run_task_dashboard.sh" --open-once "$DASH_NET_FLAG" \
       --host "$RGBD_HOST" --board "$BOARD_HOST" \
       --wrist-mjpeg-url "http://127.0.0.1:18866/stream.mjpg"
     GO2_TASK_RGBD_RELAY="$RELAY_ADDR" "$SYSTEM_PY" "$REPO_ROOT/integration/wait_front_rgbd_ready.py" --timeout 15
@@ -134,6 +138,14 @@ if [[ -r "$GO2_SETUP" ]]; then
 elif [[ "$IS_DRY_RUN" != true ]]; then
   echo "[OPEN-TRASH ERROR] 缺少 Go2 ROS 2 环境脚本: $GO2_SETUP" >&2
   exit 2
+fi
+
+if [[ "$MOTION_BACKEND" == "rl" || "$MOTION_BACKEND" == "RL" ]]; then
+  export RMW_IMPLEMENTATION="rmw_cyclonedds_cpp"
+  export UNITREE_NET_IFACE="lo"
+  export ROS_DOMAIN_ID="${GO2_RL_LOCAL_DOMAIN_ID:-10}"
+  export CYCLONEDDS_URI="file://$REPO_ROOT/integration/config/cyclonedds_local_lo.xml"
+  unset ROS_LOCALHOST_ONLY
 fi
 
 exec "$SYSTEM_PY" "$SCRIPT_DIR/open_trash_mission.py" \

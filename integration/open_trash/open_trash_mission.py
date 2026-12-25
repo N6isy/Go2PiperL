@@ -727,12 +727,13 @@ class LiveGo2RobotAdapter:
                 check=True,
                 timeout=45.0,
             )
+            dash_net_flag = "--rl" if self.motion_backend == "rl" else "--wireless"
             subprocess.run(
                 [
                     "bash",
                     str(INTEGRATION_DIR / "run_task_dashboard.sh"),
                     "--open-once",
-                    "--wireless",
+                    dash_net_flag,
                     "--host",
                     self.rgbd_host,
                     "--board",
@@ -740,6 +741,7 @@ class LiveGo2RobotAdapter:
                     "--wrist-mjpeg-url",
                     "http://127.0.0.1:18866/stream.mjpg",
                 ],
+                env=run_go2_env,
                 check=True,
                 timeout=30.0,
             )

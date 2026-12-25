@@ -245,7 +245,11 @@ fi
 # fail before the temporary obstacle-avoidance lease is acquired.
 if [[ "$RGBD_HOST" == "192.168.123.117" && -r "$PIPER_RUN_GO2" ]]; then
   if [[ "${GO2_FAST_HANDOFF:-0}" != "1" ]]; then
-    bash "$PIPER_RUN_GO2" start --transport wireless
+    if [[ "$RL_MODE" == true ]]; then
+      GO2_MOTION_BACKEND=rl bash "$PIPER_RUN_GO2" start --transport wireless
+    else
+      bash "$PIPER_RUN_GO2" start --transport wireless
+    fi
   fi
   if [[ "$payload_mode" == true ]]; then
     /usr/bin/python3 "$SCRIPT_DIR/piper_return_guard.py" --check-piper-carry --require-payload || exit 4
@@ -256,13 +260,15 @@ if [[ "$RGBD_HOST" == "192.168.123.117" && -r "$PIPER_RUN_GO2" ]]; then
     if [[ "${GO2_FAST_HANDOFF:-0}" == "1" ]]; then
       export GO2_TASK_RGBD_RELAY="$TASK_RGBD_RELAY" GO2_TASK_DASHBOARD=1
     else
-      bash "$SCRIPT_DIR/run_task_dashboard.sh" --open-once --wireless \
+      DASH_NET_FLAG="--wireless"
+      [[ "$RL_MODE" != true ]] || DASH_NET_FLAG="--rl"
+      bash "$SCRIPT_DIR/run_task_dashboard.sh" --open-once "$DASH_NET_FLAG" \
         --host "$RGBD_HOST" --board "$BOARD_HOST" --wrist-mjpeg-url "$WRIST_MJPEG_URL" || exit 7
       export GO2_TASK_RGBD_RELAY="$TASK_RGBD_RELAY" GO2_TASK_DASHBOARD=1
       if ! /usr/bin/python3 "$SCRIPT_DIR/wait_front_rgbd_ready.py" --timeout 8; then
         echo "Front RGB-D relay stale (likely after board reboot); restarting local task dashboard once..."
         bash "$SCRIPT_DIR/run_task_dashboard.sh" --stop || true
-        bash "$SCRIPT_DIR/run_task_dashboard.sh" --open-once --wireless \
+        bash "$SCRIPT_DIR/run_task_dashboard.sh" --open-once "$DASH_NET_FLAG" \
           --host "$RGBD_HOST" --board "$BOARD_HOST" --wrist-mjpeg-url "$WRIST_MJPEG_URL" || exit 7
         /usr/bin/python3 "$SCRIPT_DIR/wait_front_rgbd_ready.py" --timeout 20 || exit 7
       fi
