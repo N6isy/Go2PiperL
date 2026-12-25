@@ -64,7 +64,7 @@ def test_extract_object_measurements_handles_targets_and_open_detections():
 
 
 def test_rl_chassis_dry_run_cli_and_shell_syntax():
-    for mode in ("back-off", "scan360", "approach", "face-basket", "dock-basket"):
+    for mode in ("back-off", "scan360", "approach", "face-basket", "dock-basket", "direct-return-basket"):
         p = subprocess.run(
             ["/usr/bin/python3", str(REPO_ROOT / "integration" / "rl_chassis_actions.py"), "--mode", mode],
             capture_output=True, text=True, check=False,
@@ -200,3 +200,28 @@ def test_dock_near_drop_guard_tiers():
     # 4) 正常距离衰减未跳变 -> PASS
     kind4, _ = rca.evaluate_dock_near_drop_guard(0.36, 0.14, 0.23, 2.0)
     assert kind4 == "PASS"
+
+
+def test_direct_return_basket_straight_line_planner():
+    class _ClearMap:
+        def clearance_at(self, _x: float, _y: float) -> float:
+            return 0.65
+
+    class _BlockedMidMap:
+        def clearance_at(self, x: float, y: float) -> float:
+            return 0.12 if abs(x - 1.85) < 0.25 and abs(y - 0.80) < 0.25 else 0.70
+
+    basket = (1.849, -0.216)
+    # 1) 开阔直线：一步转向 + 直行
+    p1 = rca.plan_direct_basket_approach((1.85, 1.35, 0.0), basket, _ClearMap())
+    assert p1["feasible"] is True and p1["mode"] == "TURN_AND_DRIVE"
+    assert abs(p1["turn_deg"] - (-90.0)) < 2.0
+    assert 0.65 <= p1["drive_m"] <= 0.78
+
+    # 2) 已在近区 (<=1.05m)：跳过直行直接转正进视觉精停
+    p2 = rca.plan_direct_basket_approach((1.85, 0.55, 0.0), basket, _ClearMap())
+    assert p2["feasible"] is True and p2["mode"] == "DIRECT_DOCK" and p2["drive_m"] == 0.0
+
+    # 3) 中途有障碍：必须回退 Nav2
+    p3 = rca.plan_direct_basket_approach((1.85, 1.35, 0.0), basket, _BlockedMidMap())
+    assert p3["feasible"] is False and p3["mode"] == "FALLBACK_NAV2"

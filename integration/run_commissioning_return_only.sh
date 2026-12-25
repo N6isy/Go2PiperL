@@ -272,6 +272,43 @@ else
   ssh -o BatchMode=yes -o ConnectTimeout=5 "$BOARD_HOST" \
     "$BOARD_MANAGER" start-camera --confirm CAMERA_ONLY
 fi
+DIRECT_RETURN_DONE=false
+if [[ "$RL_MODE" == true && "${GO2_RL_DIRECT_RETURN:-1}" != "0" ]]; then
+  echo "RL DIRECT-RETURN FAST PATH: checking straight-line map clearance for one-shot turn + straight drive + visual dock..."
+  /usr/bin/python3 "$SCRIPT_DIR/dashboard_telemetry.py" --stage return || true
+  set +e
+  env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_PROMPT_MODIFIER -u VIRTUAL_ENV \
+    PYTHONUNBUFFERED=1 /bin/bash --noprofile --norc -c '
+      set -eo pipefail
+      export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}"
+      export ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"
+      set +u
+      source "'$GO2_SETUP'"
+      set -u
+      export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}" ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"; [[ -z "${ROS_CYCLONE_URI:-}" ]] || export CYCLONEDDS_URI="$ROS_CYCLONE_URI"
+      exec /usr/bin/python3 "'$SCRIPT_DIR'/rl_chassis_actions.py" \
+        --mode direct-return-basket --execute --confirm AUTONOMOUS_BASKET_DOCK \
+        --host "'$RGBD_HOST'" \
+        --config "'$SCRIPT_DIR'/config/real_mission.local.yaml" \
+        --stop-depth "'$BASKET_STOP_DEPTH'" \
+        --final-advance-m "'$BASKET_FINAL_ADVANCE'" \
+        --stop-bearing 7.0 --max-runtime 85.0 --timeout 2.0
+    ' >"$DOCKING_LOG" 2>&1
+  direct_rc=$?
+  set -e
+  tail -n 25 "$DOCKING_LOG"
+  if [[ $direct_rc -eq 0 ]]; then
+    echo "RL DIRECT-RETURN SUCCEEDED: skipped Nav2 cold start; Go2 aligned and docked at basket."
+    DIRECT_RETURN_DONE=true
+  elif [[ $direct_rc -eq 20 ]]; then
+    echo "RL DIRECT-RETURN FALLBACK (code=20): obstacle or map gate triggered; seamlessly falling back to Nav2 obstacle avoidance."
+  else
+    echo "RL DIRECT-RETURN FAILED (status $direct_rc); Go2 stopped; no drop attempted." >&2
+    exit "$direct_rc"
+  fi
+fi
+
+if [[ "$DIRECT_RETURN_DONE" != true ]]; then
 NAV_RL_LAUNCH_FLAGS=""
 if [[ "$RL_MODE" == true ]]; then
   NAV_RL_LAUNCH_FLAGS="enable_motion_bridge:=false use_rl_odom:=true controller_params_file:=$SCRIPT_DIR/config/drop_return_controller_rl.yaml"
@@ -444,6 +481,7 @@ if [[ $dock_result -ne 0 ]]; then
   echo "Visual docking failed (status $dock_result); Go2 was stopped; no drop was attempted." >&2
   exit "$dock_result"
 fi
+fi  # end of DIRECT_RETURN_DONE != true fallback block
 
 if [[ "$payload_mode" == true ]]; then
   if [[ "$RETURN_PIPER_MODE" == true ]]; then

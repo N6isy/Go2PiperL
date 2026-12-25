@@ -296,6 +296,112 @@ def evaluate_dock_near_drop_guard(
     return "CREEP_AND_CONVERGE", round(creep_m, 4)
 
 
+def check_straight_line_clearance(
+    occ_map: Any,
+    start_xy: tuple[float, float],
+    goal_xy: tuple[float, float],
+    *,
+    min_clearance_m: float = 0.34,
+    step_m: float = 0.05,
+) -> tuple[bool, float]:
+    """沿起点到终点的直线每 step_m 采样静态占用栅格净空，全部 >= min_clearance_m 才放行直行快车道。"""
+    if occ_map is None:
+        return False, 0.0
+    sx, sy = float(start_xy[0]), float(start_xy[1])
+    gx, gy = float(goal_xy[0]), float(goal_xy[1])
+    dist = math.hypot(gx - sx, gy - sy)
+    steps = max(2, int(math.ceil(dist / max(0.02, float(step_m)))))
+    min_seen = float("inf")
+    for i in range(steps + 1):
+        alpha = i / float(steps)
+        px = sx + alpha * (gx - sx)
+        py = sy + alpha * (gy - sy)
+        clr = float(occ_map.clearance_at(px, py))
+        if clr < min_seen:
+            min_seen = clr
+        if clr < float(min_clearance_m):
+            return False, round(min_seen, 4)
+    return True, round(min_seen, 4)
+
+
+def plan_direct_basket_approach(
+    robot_pose: tuple[float, float, float],
+    basket_center_xy: tuple[float, float],
+    occ_map: Any,
+    *,
+    staging_standoff_m: float = 0.85,
+    direct_dock_radius_m: float = 1.05,
+    min_clearance_m: float = 0.34,
+    max_direct_distance_m: float = 3.80,
+) -> dict[str, Any]:
+    """规划一步转正 + 直线返篮前置点方案（纯函数）。
+
+    返回 dict:
+      - feasible: bool（False 时调用方自动无缝回退 Nav2 绕障）
+      - mode: 'DIRECT_DOCK' | 'TURN_AND_DRIVE' | 'FALLBACK_NAV2'
+      - turn_deg: 相对当前车头需转向角 (+左/-右)
+      - drive_m: 直线前进距离 (>0)
+      - staging_xy: (x, y)
+      - min_clearance_m: 路径最小净空
+      - reason: 人类可读说明
+    """
+    rx, ry, ryaw = float(robot_pose[0]), float(robot_pose[1]), float(robot_pose[2])
+    bx, by = float(basket_center_xy[0]), float(basket_center_xy[1])
+    dist_center = math.hypot(bx - rx, by - ry)
+    target_yaw = math.atan2(by - ry, bx - rx)
+    turn_deg = math.degrees(normalize_angle_rad(target_yaw - ryaw))
+
+    if dist_center <= float(direct_dock_radius_m):
+        return {
+            "feasible": True,
+            "mode": "DIRECT_DOCK",
+            "turn_deg": round(turn_deg, 2),
+            "drive_m": 0.0,
+            "staging_xy": (rx, ry),
+            "min_clearance_m": 1.0,
+            "reason": f"already within {dist_center:.2f}m <= {direct_dock_radius_m:.2f}m of basket",
+        }
+
+    drive_m = max(0.0, dist_center - float(staging_standoff_m))
+    if drive_m > float(max_direct_distance_m):
+        return {
+            "feasible": False,
+            "mode": "FALLBACK_NAV2",
+            "turn_deg": round(turn_deg, 2),
+            "drive_m": round(drive_m, 3),
+            "staging_xy": (bx, by),
+            "min_clearance_m": 0.0,
+            "reason": f"distance {drive_m:.2f}m > max_direct_distance {max_direct_distance_m:.2f}m",
+        }
+
+    ux = (rx - bx) / dist_center
+    uy = (ry - by) / dist_center
+    sx = bx + float(staging_standoff_m) * ux
+    sy = by + float(staging_standoff_m) * uy
+    clear_ok, min_clr = check_straight_line_clearance(
+        occ_map, (rx, ry), (sx, sy), min_clearance_m=min_clearance_m
+    )
+    if not clear_ok:
+        return {
+            "feasible": False,
+            "mode": "FALLBACK_NAV2",
+            "turn_deg": round(turn_deg, 2),
+            "drive_m": round(drive_m, 3),
+            "staging_xy": (round(sx, 3), round(sy, 3)),
+            "min_clearance_m": min_clr,
+            "reason": f"straight line blocked (min_clearance={min_clr:.2f}m < {min_clearance_m:.2f}m)",
+        }
+    return {
+        "feasible": True,
+        "mode": "TURN_AND_DRIVE",
+        "turn_deg": round(turn_deg, 2),
+        "drive_m": round(drive_m, 3),
+        "staging_xy": (round(sx, 3), round(sy, 3)),
+        "min_clearance_m": min_clr,
+        "reason": f"clear straight path ({drive_m:.2f}m, min_clr={min_clr:.2f}m)",
+    }
+
+
 def basket_observation_to_measurement(obs: Any) -> TargetMeasurement:
     """将 BasketObservation 精确转换为 TargetMeasurement（按 bbox+mask 计算 fills_lateral）。"""
     x1, y1, x2, y2 = (int(v) for v in obs.bbox_xyxy)
@@ -317,7 +423,9 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
     from geometry_msgs.msg import Twist
     from rclpy.duration import Duration
     from rclpy.node import Node
+    from rclpy.qos import qos_profile_sensor_data
     from rclpy.time import Time
+    from sensor_msgs.msg import LaserScan
     from tf2_ros import Buffer, TransformListener
 
     class RlChassisNode(Node):
@@ -328,6 +436,27 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
             self.tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
             self.tf_listener = TransformListener(self.tf_buffer, self)
+            self._last_scan: tuple[float, float] | None = None
+            self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
+
+        def _on_scan(self, msg: LaserScan) -> None:
+            min_d = float("inf")
+            for i, r in enumerate(msg.ranges):
+                if not math.isfinite(r) or r < max(0.12, msg.range_min) or r > msg.range_max:
+                    continue
+                ang = normalize_angle_rad(msg.angle_min + i * msg.angle_increment)
+                if abs(ang) <= math.radians(28.0) and r < min_d:
+                    min_d = float(r)
+            if math.isfinite(min_d):
+                self._last_scan = (time.monotonic(), min_d)
+
+        def front_lidar_min_m(self, max_age_s: float = 0.8) -> float | None:
+            if self._last_scan is None:
+                return None
+            ts, d = self._last_scan
+            if (time.monotonic() - ts) > float(max_age_s):
+                return None
+            return d
 
         def spin_for(self, sec: float) -> None:
             end = time.monotonic() + max(0.0, float(sec))
@@ -867,9 +996,100 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
             pass
 
 
+def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
+    """M2 无障碍直线返篮快车道：一步原地对准篮心 -> 航向锁直线前进（实时激光+前视护栏）-> 视觉精停。
+
+    若直线路径存在静态障碍或途中遭遇动态近障，返回专用退出码 20，由外层无缝回退 Nav2 绕障。
+    """
+    from open_trash.spatial_trash_memory import DEFAULT_MAP_YAML, OccupancyMapClearance
+
+    zone = load_basket_zone_from_yaml(args.config)
+    map_yaml = Path(args.map_yaml) if getattr(args, "map_yaml", None) else DEFAULT_MAP_YAML
+    if not map_yaml.is_file():
+        print(f"[RL DIRECT-RETURN] 静态地图不存在 ({map_yaml})，回退 Nav2 (code=20)", flush=True)
+        return 20
+    try:
+        occ_map = OccupancyMapClearance(map_yaml)
+    except Exception as exc:
+        print(f"[RL DIRECT-RETURN] 加载地图净空图失败 ({exc})，回退 Nav2 (code=20)", flush=True)
+        return 20
+
+    pose = node.wait_xyyaw("map", timeout_s=5.0)
+    if pose is None:
+        print("[RL DIRECT-RETURN] map->base TF 不可用，回退 Nav2 (code=20)", flush=True)
+        return 20
+
+    plan = plan_direct_basket_approach(
+        pose,
+        (zone.center_x_m, zone.center_y_m),
+        occ_map,
+        staging_standoff_m=0.85,
+        direct_dock_radius_m=1.05,
+        min_clearance_m=0.34,
+    )
+    print(
+        f"[RL DIRECT-RETURN PLAN] pose=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}deg) "
+        f"basket=({zone.center_x_m:.2f},{zone.center_y_m:.2f}) -> mode={plan['mode']} "
+        f"turn={plan['turn_deg']:+.1f}deg drive={plan['drive_m']:.2f}m ({plan['reason']})",
+        flush=True,
+    )
+    if not plan["feasible"]:
+        return 20
+
+    # 1) 一步原地转向正对篮心（若 > 120° 分两段，避免单步过长，确保一次对正 <= 8°）
+    for turn_round in range(1, 3):
+        cur_p = node.wait_xyyaw("map", timeout_s=3.0)
+        if cur_p is None:
+            return 20
+        tgt_yaw = compute_target_yaw_to_basket((cur_p[0], cur_p[1]), (zone.center_x_m, zone.center_y_m))
+        err_deg = math.degrees(normalize_angle_rad(tgt_yaw - cur_p[2]))
+        if abs(err_deg) <= 8.0:
+            break
+        ok_t, msg_t = node.execute_turn_deg(clamp(err_deg, -135.0, 135.0))
+        print(f"[RL DIRECT-RETURN TURN {turn_round}] {msg_t}", flush=True)
+        if not ok_t:
+            return 4
+
+    # 2) 若需直行超过 0.15m，一口气航向锁直线走到篮前前置点，途中持续监听 /scan 前向动态避障
+    if plan["mode"] == "TURN_AND_DRIVE" and float(plan["drive_m"]) > 0.15:
+        lidar_blocked = [False]
+
+        def _dynamic_obstacle_abort() -> str:
+            d_front = node.front_lidar_min_m(max_age_s=0.8)
+            cur_p2 = node.lookup_xyyaw("map")
+            dist_b = math.hypot(zone.center_x_m - cur_p2[0], zone.center_y_m - cur_p2[1]) if cur_p2 else 9.9
+            # 距篮心 > 0.95m 时的前向障碍（<=0.42m）一定是中途障碍物，立即停步转 Nav2 绕障
+            if d_front is not None and d_front <= 0.42 and dist_b > 0.95:
+                lidar_blocked[0] = True
+                return f"dynamic_front_obstacle={d_front:.2f}m"
+            # 已逼近篮前近区（dist_b <= 0.78m）提前收脚交由视觉精停
+            if dist_b <= 0.78:
+                return f"entered_basket_zone(dist={dist_b:.2f}m)"
+            return ""
+
+        ok_f, msg_f = node.execute_forward_m(
+            float(plan["drive_m"]),
+            timeout_s=max(15.0, float(plan["drive_m"]) / 0.14 + 6.0),
+            abort_fn=_dynamic_obstacle_abort,
+        )
+        print(f"[RL DIRECT-RETURN DRIVE] ok={ok_f} ({msg_f})", flush=True)
+        if not ok_f:
+            return 4
+        if lidar_blocked[0]:
+            print("[RL DIRECT-RETURN] 直行途中检测到动态前障，安全交回 Nav2 绕障 (code=20)", flush=True)
+            return 20
+
+    # 3) 已直达篮前（且车头基本正对），无缝进入视觉精停收口（1~2 步到位）
+    return _run_dock_basket(node, args)
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--mode", choices=("back-off", "scan360", "approach", "face-point", "face-basket", "dock-basket"), required=True)
+    p.add_argument(
+        "--mode",
+        choices=("back-off", "scan360", "approach", "face-point", "face-basket", "dock-basket", "direct-return-basket"),
+        required=True,
+    )
     p.add_argument("--execute", action="store_true")
     p.add_argument("--confirm", default="")
     p.add_argument("--state-file", type=Path, default=DEFAULT_RL_STATE_PATH)
@@ -888,8 +1108,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--scan-max-steps", type=int, default=0)
     p.add_argument("--scan-dwell-s", type=float, default=1.2)
     p.add_argument("--scan-consecutive", type=int, default=2)
-    # face-basket / dock-basket args
+    # face-basket / dock-basket / direct-return-basket args
     p.add_argument("--config", type=Path, default=DEFAULT_MISSION_YAML)
+    p.add_argument("--map-yaml", type=Path, default=None)
     p.add_argument("--host", default=os.environ.get("GO2_RGBD_HOST", "192.168.123.117"))
     p.add_argument("--port", type=int, default=5601)
     p.add_argument("--timeout", type=float, default=2.0)
@@ -907,7 +1128,7 @@ def parse_args() -> argparse.Namespace:
 def _expected_confirm(mode: str) -> str:
     if mode == "face-basket":
         return "FACE_BASKET_TURN"
-    if mode == "dock-basket":
+    if mode in ("dock-basket", "direct-return-basket"):
         return "AUTONOMOUS_BASKET_DOCK"
     return "GO2_OBJECT_LOOK_MOVE"
 
@@ -1077,6 +1298,9 @@ def main() -> int:
 
         if args.mode == "dock-basket":
             return _run_dock_basket(node, args)
+
+        if args.mode == "direct-return-basket":
+            return _run_direct_return_basket(node, args)
 
         return 2
     except KeyboardInterrupt:
