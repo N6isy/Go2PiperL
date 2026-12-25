@@ -1,6 +1,0 @@
-# Component sections replace the parent section as a whole.
-robot:
-  name: "unitree_go2"
-
-terrain:
-  name: "random"
