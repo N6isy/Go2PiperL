@@ -91,9 +91,88 @@ function renderThermal(t){
   }
 }
 
+const OPEN_TRASH_LABELS={
+  'crumpled paper ball':'废纸团','paper ball':'废纸团','tissue':'纸巾','paper':'纸片',
+  'yellow cube':'黄色方块','yellow_cube':'黄色方块','cube':'方块',
+  'bowl':'碗','zucchini':'西葫芦','banana':'香蕉','bottle':'塑料瓶','cup':'水杯','can':'易拉罐'
+};
+function formatTrashName(raw){
+  const k=String(raw||'').trim().toLowerCase();
+  return OPEN_TRASH_LABELS[k]||(raw||'未知垃圾');
+}
+function renderSafetyBadges(s){
+  const rl=s.rl_bridge||{};
+  const hRl=$('headerRlBadge');
+  if(hRl){
+    if(rl.fresh){
+      const tilt=Number.isFinite(rl.tilt_deg)?rl.tilt_deg:null;
+      const pv=Number.isFinite(rl.power_v)?rl.power_v:null;
+      const fsm=rl.fsm_name||'RL';
+      const cls=(tilt!==null&&tilt>=24)?'danger':(tilt!==null&&tilt>=15)?'warn':(fsm==='RL_ACTIVE'?'good':'neutral');
+      hRl.className='badge '+cls;
+      hRl.textContent='RL '+fsm+(tilt!==null?' · 倾角 '+tilt.toFixed(1)+'°':'')+(pv!==null?' · '+pv.toFixed(1)+'V':'');
+    }else if(rl.available){
+      hRl.className='badge warn';
+      hRl.textContent='RL 遥测延迟';
+    }else{
+      hRl.className='badge neutral';
+      hRl.textContent='RL 未启动';
+    }
+  }
+  const pArm=s.piper_arm||{};
+  const hArm=$('headerArmBadge');
+  if(hArm){
+    if(pArm.connected){
+      if(pArm.folded_carry){
+        hArm.className='badge good';
+        hArm.textContent='PiPER 贴背安全';
+      }else{
+        hArm.className='badge warn';
+        hArm.textContent='PiPER 展开作业中';
+      }
+    }else{
+      hArm.className='badge neutral';
+      hArm.textContent='PiPER 未连接';
+    }
+  }
+  // RL 隔离域下如 /lowstate 暂未送达，则用新鲜 RL UDP 遥测补齐顶栏温度/电量/姿态展示
+  const t=s.go2_thermal||{};
+  if(!(t.fresh&&t.available)&&rl.fresh){
+    const temp=Number.isFinite(rl.max_temp)?Math.round(rl.max_temp):null;
+    const soc=Number.isFinite(rl.soc)?Math.round(rl.soc):null;
+    if($('headerTempBadge')&&temp!==null){
+      const lvl=temp>=65?'danger':temp>=55?'warn':'good';
+      $('headerTempBadge').className='badge '+lvl;
+      $('headerTempBadge').textContent='狗温 '+temp+'°C · '+(lvl==='danger'?'高温禁行':lvl==='warn'?'温度偏高':'温度健康');
+    }
+    if($('headerBatteryBadge')&&soc!==null){
+      $('headerBatteryBadge').className='badge '+(soc<=20?'danger':soc<=35?'warn':'good');
+      $('headerBatteryBadge').textContent='电量 '+soc+'%';
+    }
+    if($('go2MaxTemp')&&temp!==null)$('go2MaxTemp').textContent=temp+'°C';
+    if($('go2Battery')&&soc!==null)$('go2Battery').textContent=soc+'%';
+    if($('go2SportMode'))$('go2SportMode').textContent=(rl.fsm_name||'RL')+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
+  }else if(rl.fresh&&$('go2SportMode')){
+    $('go2SportMode').textContent=(rl.fsm_name||'RL')+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
+  }
+}
+
 function render(s){status=s;received=performance.now();const v=s.view;
-$('stage').textContent=v.stage;$('note').textContent=v.note;$('completed').textContent=v.completed+' / 3';$('roundLabel').textContent='第 '+v.round+' 轮';
-$('missionProgress').value=Math.max(0,Math.min(3,v.completed||0));
+const ot=s.open_trash||null;
+const useOpenTrash=!!(ot&&(!s.mission||(ot.updated_at||0)>=(s.mission._mtime||0)));
+$('stage').textContent=v.stage;$('note').textContent=v.note;
+if(useOpenTrash){
+  const collected=Number(ot.collected_count||0);
+  const target=Number(ot.target_count||0);
+  $('completed').textContent=target>0?(collected+' / '+target):(collected+' 件');
+  $('roundLabel').textContent=(ot.mode==='sweep'?'清场模式':'定额模式')+' · 尝试 '+(ot.total_attempts||0)+' 次';
+  $('missionProgress').max=Math.max(1,target||collected||1);
+  $('missionProgress').value=Math.max(0,Math.min($('missionProgress').max,collected));
+}else{
+  $('completed').textContent=v.completed+' / 3';$('roundLabel').textContent='第 '+v.round+' 轮';
+  $('missionProgress').max=3;
+  $('missionProgress').value=Math.max(0,Math.min(3,v.completed||0));
+}
 $('armLabel').textContent=v.arm_label;$('wristPhase').textContent=v.arm_label;$('payload').textContent=v.payload;$('armPose').textContent=v.pose;$('armNote').textContent=v.arm_note;
 const pArm=s.piper_arm||{},jStrip=$('piperJoints');
 if(jStrip){
@@ -104,10 +183,42 @@ if(jStrip){
   }
 }
 renderThermal(s.go2_thermal);
+renderSafetyBadges(s);
 $('visualMode').textContent=v.stage;$('targetPill').textContent='本轮任务：'+v.target;
 for(let name of ['front','wrist','map'])feed(name);
 $('connection').textContent='监看已连接';$('connection').style.color='var(--accent)';
-let classes=$('classes');classes.replaceChildren();for(let c of v.classes){let div=document.createElement('div');div.className='class-item'+(c.completed?' done':c.state==='本轮处理中'&&s.mission&&s.mission.status!=='stopped'?' active':'');let a=document.createElement('strong'),b=document.createElement('small');a.textContent=c.name;b.textContent=(s.mission&&s.mission.status==='stopped'&&c.state==='本轮处理中')?'本轮中断，未完成':c.state;div.append(a,b);classes.append(div);}
+const classesTitle=$('classesTitle');
+let classes=$('classes');
+if(classes&&typeof classes.replaceChildren==='function'){
+  classes.replaceChildren();
+  if(useOpenTrash){
+    if(classesTitle)classesTitle.textContent='开放世界抓取 · 定额与目标队列';
+    const items=[];
+    for(const item of (ot.collected_items||[])){
+      items.push({name:formatTrashName(item.label||item.class_name),state:'已入篮 · '+(item.id||''),cls:'done'});
+    }
+    const seenIds=new Set((ot.collected_items||[]).map(x=>x.id).filter(Boolean));
+    for(const ent of (ot.memory_entries||[])){
+      if(!ent||ent.status==='GONE'||seenIds.has(ent.id))continue;
+      const st=String(ent.status||'');
+      if(st==='COLLECTED')continue;
+      const stLabel=st==='IN_PROGRESS'?'正在靠近/抓取':st==='PICKED_IN_TRANSIT'?'已抓起返篮中':st==='CONFIRMED'?'已锁定待抓':st==='UNREACHABLE'?'不可达已跳过':st==='SKIP_TEMP'?'暂跳过待重试':'巡检候选中';
+      const cls=(st==='IN_PROGRESS'||st==='PICKED_IN_TRANSIT')?'active':(st==='UNREACHABLE'||st==='SKIP_TEMP')?'skip':'';
+      items.push({name:(ent.id?ent.id+' · ':'')+formatTrashName(ent.label),state:stLabel,cls});
+    }
+    if(!items.length){
+      items.push({name:ot.stop_reason?'任务结束 ('+ot.stop_reason+')':'等待巡检发现目标',state:'已拾取 '+(ot.collected_count||0)+' 件',cls:ot.collected_count>0?'done':''});
+    }
+    for(const it of items.slice(0,9)){
+      let div=document.createElement('div');div.className='class-item'+(it.cls?' '+it.cls:'');
+      let a=document.createElement('strong'),b=document.createElement('small');
+      a.textContent=it.name;b.textContent=it.state;div.append(a,b);classes.append(div);
+    }
+  }else{
+    if(classesTitle)classesTitle.textContent='三类目标物体 · 处理状态';
+    for(let c of v.classes){let div=document.createElement('div');div.className='class-item'+(c.completed?' done':c.state==='本轮处理中'&&s.mission&&s.mission.status!=='stopped'?' active':'');let a=document.createElement('strong'),b=document.createElement('small');a.textContent=c.name;b.textContent=(s.mission&&s.mission.status==='stopped'&&c.state==='本轮处理中')?'本轮中断，未完成':c.state;div.append(a,b);classes.append(div);}
+  }
+}
 let visibleDetections=imageIsFresh('front')?v.detections:[];let detected=visibleDetections.find(d=>d.accepted)||visibleDetections[0]||{};$('detectionName').textContent=detected.label||'暂无新鲜识别结果';$('depth').textContent=number(detected.distance_m,' m');$('bearing').textContent=number(detected.bearing_deg,'°',1);$('confidence').textContent=Number.isFinite(detected.confidence)?(detected.confidence*100).toFixed(0)+'%':'—';
 $('detectionNote').textContent=detected.label?detected.verification+' · 方框来自当前识别程序，旧结果会自动消失。':imageIsFresh('front')?'当前阶段未提供新鲜识别结果；不虚构识别框。':'当前无新鲜画面，已隐藏识别框；任务结束后需再次启动推流才能查看。';
 boxState={data:s.perception,when:performance.now(),labels:v.detections};drawBoxes();

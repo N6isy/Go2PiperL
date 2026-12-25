@@ -12,10 +12,12 @@
     <span class="brand-mark">G2</span>
     <div>
       <strong>Go2 × PiPER-L <span class="brand-divider">/</span> 实时任务监看工作台</strong>
-      <small>lab_full_v1 无线全向导航 · 双 D435i 视觉 · 本体电机热安全监看</small>
+      <small>lab_full_v1 隔离域全向导航 · v19 RL 运控 · 双 D435i 视觉 · 开放世界抓取安全监看</small>
     </div>
   </div>
   <div class="header-right">
+    <span id="headerRlBadge" class="badge neutral">RL 待机</span>
+    <span id="headerArmBadge" class="badge neutral">机械臂未检</span>
     <span id="headerTempBadge" class="badge neutral">狗温等待中</span>
     <span id="headerBatteryBadge" class="badge neutral">电量 —</span>
     <span id="connection" class="badge">连接中</span>
@@ -139,7 +141,7 @@
 
     <section class="card map-card" aria-label="独立导航地图区域">
       <div class="card-title">
-        <div><span class="channel">MAP</span><h2>导航地图（lab_full_v1）</h2><span class="panel-description">全向直行路径 · 实时位姿 · 激光轮廓</span></div>
+        <div><span class="channel">MAP</span><h2>导航地图（lab_full_v1）</h2><span class="panel-description">2D 游戏风战术小地图 · 巡检区 · 黄篮禁区 · 视野锥与目标气泡</span></div>
         <div class="map-actions">
           <span id="mapAge" class="feed-tag">未收到定位</span>
           <button id="mapFocus" type="button" aria-pressed="false">展开地图</button>
@@ -148,16 +150,20 @@
       <div class="map-image">
         <img id="map" src="/map.jpg" alt="导航地图、规划路径、激光与机器人朝向">
         <div id="mapEmpty" class="empty-state">
-          <span class="empty-kicker">SLAM TOOLBOX 定位视图</span>
+          <span class="empty-kicker">SLAM TOOLBOX 战术定位视图</span>
           <strong>等待地图与实时定位</strong>
-          <p>收到有效 map→base 定位后，实时渲染全局路径、激光点与 Go2 朝向箭头。</p>
+          <p>收到有效 map→base 定位后，实时渲染巡检边界、黄篮禁区、运动尾迹、68° 视野锥、激光轮廓与目标气泡。</p>
         </div>
       </div>
       <div class="map-legend">
         <div class="legend-items">
+          <span><i class="zone"></i>巡检边界</span>
+          <span><i class="basket"></i>黄篮禁区</span>
           <span><i class="green"></i>全局规划路径</span>
-          <span><i class="red"></i>Go2 位姿与朝向</span>
+          <span><i class="trail"></i>历史轨迹</span>
+          <span><i class="red"></i>Go2 位姿与视野</span>
           <span><i class="blue"></i>实时激光轮廓</span>
+          <span><i class="target"></i>开放世界目标</span>
         </div>
         <span id="mapPose">定位未就绪</span>
       </div>
@@ -170,7 +176,7 @@
       </div>
       <div class="progress-content">
         <div>
-          <h3>三类目标物体 · 处理状态</h3>
+          <h3 id="classesTitle">目标物体 · 处理状态</h3>
           <div id="classes" class="class-list"></div>
         </div>
         <div>

@@ -7,8 +7,21 @@ BOARD_HOST="${GO2_BOARD_HOST:-lzq@192.168.123.117}"
 WRIST_MJPEG_URL="${GO2_WRIST_MJPEG_URL:-http://127.0.0.1:18866/stream.mjpg}"
 PIPER_MONITOR_URL="${GO2_PIPER_MONITOR_URL:-http://127.0.0.1:18868/api/state}"
 USE_WIRELESS_DDS=true
-NET_IFACE="wlp4s0"
-ROS_DOMAIN="0"
+RL_MODE=false
+if [[ "${GO2_MOTION_BACKEND:-sport}" == "rl" || "${GO2_MOTION_BACKEND:-sport}" == "RL" ]]; then
+  RL_MODE=true
+elif [[ -f "/tmp/go2_rl_bridge_state.json" ]]; then
+  if /usr/bin/python3 -c 'import json,time; d=json.load(open("/tmp/go2_rl_bridge_state.json")); exit(0 if d.get("tel_fresh") and 0<=time.time()-float(d.get("wall_ts",0))<=3.0 else 1)' 2>/dev/null; then
+    RL_MODE=true
+  fi
+fi
+if [[ "$RL_MODE" == true ]]; then
+  NET_IFACE="lo"
+  ROS_DOMAIN="${GO2_RL_LOCAL_DOMAIN_ID:-10}"
+else
+  NET_IFACE="wlp4s0"
+  ROS_DOMAIN="0"
+fi
 HTTP_PORT="8765"
 RELAY_PORT="5606"
 # ---------------------------------------------------------------------------
@@ -35,11 +48,13 @@ while (( $# > 0 )); do
       USE_WIRELESS_DDS=true; shift ;;
     --wired)
       USE_WIRELESS_DDS=false; shift ;;
+    --rl)
+      RL_MODE=true; NET_IFACE="lo"; ROS_DOMAIN="${GO2_RL_LOCAL_DOMAIN_ID:-10}"; shift ;;
     --piper-monitor-url)
       [[ $# -ge 2 ]] || { echo "Missing value for --piper-monitor-url" >&2; exit 2; }
       PIPER_MONITOR_URL="$2"; shift 2 ;;
     *)
-      echo "Usage: $0 [--start|--open|--open-once|--status|--stop] [--wireless|--wired] [--host IP] [--board USER@IP] [--wrist-mjpeg-url URL] [--piper-monitor-url URL]" >&2
+      echo "Usage: $0 [--start|--open|--open-once|--status|--stop] [--wireless|--wired|--rl] [--host IP] [--board USER@IP] [--wrist-mjpeg-url URL] [--piper-monitor-url URL]" >&2
       exit 2 ;;
   esac
 done
@@ -78,7 +93,7 @@ case "$action" in
     exit 0 ;;
   --start|--open|--open-once) ;;
 esac
-expected_sig="host=${FRONT_HOST}|board=${BOARD_HOST}|wrist=${WRIST_MJPEG_URL}|piper=${PIPER_MONITOR_URL}|wireless=${USE_WIRELESS_DDS}"
+expected_sig="host=${FRONT_HOST}|board=${BOARD_HOST}|wrist=${WRIST_MJPEG_URL}|piper=${PIPER_MONITOR_URL}|wireless=${USE_WIRELESS_DDS}|rl=${RL_MODE}"
 current_sig=""
 [[ ! -f "$STATE_DIR/config.sig" ]] || current_sig="$(cat "$STATE_DIR/config.sig")"
 if [[ "$alive" == true && "$current_sig" != "$expected_sig" ]]; then
@@ -92,7 +107,13 @@ if [[ "$alive" != true ]]; then
     source "$SCRIPT_DIR/install/d1_gateway_interfaces/setup.bash"
   fi
   set -u
-  if [[ "$USE_WIRELESS_DDS" == true ]]; then
+  if [[ "$RL_MODE" == true && -r "$SCRIPT_DIR/config/cyclonedds_local_lo.xml" ]]; then
+    export RMW_IMPLEMENTATION="rmw_cyclonedds_cpp"
+    export UNITREE_NET_IFACE="lo"
+    export ROS_DOMAIN_ID="$ROS_DOMAIN"
+    export CYCLONEDDS_URI="file://$SCRIPT_DIR/config/cyclonedds_local_lo.xml"
+    unset ROS_LOCALHOST_ONLY
+  elif [[ "$USE_WIRELESS_DDS" == true ]]; then
     export RMW_IMPLEMENTATION="rmw_cyclonedds_cpp"
     export UNITREE_NET_IFACE="$NET_IFACE"
     export ROS_DOMAIN_ID="$ROS_DOMAIN"

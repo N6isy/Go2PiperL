@@ -119,6 +119,7 @@ class Feeds:
         self.go2_thermal = {'available': False, 'level': 'unknown', 'summary': '等待 Go2 电机温度遥测…', 'legs': []}
         self.route = []
         self.pose = None
+        self.trail = deque(maxlen=180)
         self.closed = threading.Event()
         self.wrist_process = None
         self.arrivals = {name: deque(maxlen=90) for name in ('front', 'wrist', 'map')}
@@ -319,6 +320,68 @@ class Feeds:
                         self.piper_arm = {'connected': False}
             self.closed.wait(0.6)
 
+    @staticmethod
+    def _read_open_trash_state():
+        """读取最新开放世界多目标任务的账本与空间记忆（纯只读）。"""
+        logs_root = Path(__file__).parent / 'logs'
+        if not logs_root.is_dir():
+            return None
+        ledgers = list(logs_root.glob('open_trash_*/mission_ledger.json'))
+        if not ledgers:
+            return None
+        try:
+            newest = max(ledgers, key=lambda p: p.stat().st_mtime)
+            run_dir = newest.parent
+            ledger = json.loads(newest.read_text(encoding='utf-8'))
+            mem_path = run_dir / 'trash_memory.json'
+            entries = []
+            if mem_path.is_file():
+                try:
+                    entries = list((json.loads(mem_path.read_text(encoding='utf-8')) or {}).get('entries') or [])
+                except Exception:
+                    entries = []
+            return {
+                'run_id': ledger.get('run_id') or run_dir.name,
+                'mode': ledger.get('mode', 'quota'),
+                'target_count': int(ledger.get('target_count', 0) or 0),
+                'collected_count': int(ledger.get('collected_count', 0) or 0),
+                'remaining_quota': ledger.get('remaining_quota'),
+                'total_attempts': int(ledger.get('total_attempts', 0) or 0),
+                'stop_reason': ledger.get('stop_reason'),
+                'collected_items': list(ledger.get('collected_items') or []),
+                'memory_entries': entries,
+                'updated_at': newest.stat().st_mtime,
+            }
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _read_rl_bridge_state():
+        """只读读取本机 RL 运控桥接状态文件 (/tmp/go2_rl_bridge_state.json)。"""
+        p = Path('/tmp/go2_rl_bridge_state.json')
+        if not p.is_file():
+            return {'available': False, 'fresh': False}
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            age_s = max(0.0, time.time() - float(data.get('wall_ts', 0.0)))
+            fresh = bool(data.get('tel_fresh')) and age_s <= 2.0
+            return {
+                'available': True,
+                'fresh': fresh,
+                'age_s': round(age_s, 2),
+                'fsm': data.get('fsm'),
+                'fsm_name': data.get('fsm_name', 'UNKNOWN'),
+                'soc': data.get('soc'),
+                'power_v': data.get('power_v'),
+                'max_temp': data.get('max_temp'),
+                'tilt_deg': data.get('tilt_deg'),
+                'odom_vx': data.get('odom_vx'),
+                'odom_vy': data.get('odom_vy'),
+                'prone_verified': bool(data.get('prone_verified', False)),
+            }
+        except Exception:
+            return {'available': False, 'fresh': False}
+
     def status(self):
         mission = None
         paths = list((Path(__file__).parent/'output'/'three_object_mission').glob('*/mission_state.json'))
@@ -330,6 +393,8 @@ class Feeds:
                 mission['_mtime'] = newest.stat().st_mtime
             except (OSError, ValueError):
                 pass
+        open_trash = self._read_open_trash_state()
+        rl_bridge = self._read_rl_bridge_state()
         with self.condition:
             thermal_age = (
                 time.monotonic() - self.stamps['thermal']
@@ -344,6 +409,8 @@ class Feeds:
                     'errors': dict(self.errors), 'arm': self.arm,
                     'piper_arm': dict(self.piper_arm),
                     'go2_thermal': thermal_out,
+                    'rl_bridge': rl_bridge,
+                    'open_trash': open_trash,
                     'map_pose': self.pose,
                     'arm_age_s': (time.monotonic()-self.stamps['arm'] if 'arm' in self.stamps else None),
                     'mission': mission, 'task_phase': dict(self.task_phase),
@@ -443,6 +510,179 @@ def render_map(message, route, pose, scan_points=()):
     return canvas
 
 
+def render_tactical_map(
+    message,
+    route,
+    pose,
+    scan_points=(),
+    *,
+    trail=(),
+    patrol_polygon=(),
+    basket_center_xy=(1.849, -0.216),
+    basket_ignore_radius_m=0.48,
+    trash_entries=(),
+    scale: int = 4,
+):
+    """2D 游戏风清爽战术小地图渲染器（抗锯齿放大、柔化墙体、网格标尺、巡检区、黄篮光环、视野锥与目标气泡）。"""
+    w, h = message.info.width, message.info.height
+    if w <= 0 or h <= 0 or w * h > 16_000_000:
+        raise ValueError('invalid map dimensions')
+    res = float(message.info.resolution)
+    cells = np.flipud(np.asarray(message.data, dtype=np.int16).reshape(h, w))
+
+    origin = message.info.origin
+    q = origin.orientation
+    map_yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    c_my, s_my = math.cos(map_yaw), math.sin(map_yaw)
+
+    def world_to_cell(wx, wy):
+        dx, dy = float(wx) - origin.position.x, float(wy) - origin.position.y
+        return ((c_my * dx + s_my * dy) / res, (h - 1) - (-s_my * dx + c_my * dy) / res)
+
+    # 先裁剪至有效房间边界 + 余量，让地图始终充满画幅且清晰可读
+    known_y, known_x = np.where(cells >= 0)
+    x0, x1, y0, y1 = 0, w, 0, h
+    if known_x.size:
+        pts_c = [world_to_cell(x, y) for x, y in list(route) + list(trail) + list(patrol_polygon)]
+        if pose:
+            pts_c.append(world_to_cell(pose[0], pose[1]))
+        if basket_center_xy:
+            pts_c.append(world_to_cell(basket_center_xy[0], basket_center_xy[1]))
+        pts_c = [(int(px), int(py)) for px, py in pts_c if 0 <= px < w and 0 <= py < h]
+        xs = [int(known_x.min()), int(known_x.max())] + [p[0] for p in pts_c]
+        ys = [int(known_y.min()), int(known_y.max())] + [p[1] for p in pts_c]
+        pad = max(8, int(0.45 / max(res, 1e-4)))
+        x0, x1 = max(0, min(xs) - pad), min(w, max(xs) + pad + 1)
+        y0, y1 = max(0, min(ys) - pad), min(h, max(ys) + pad + 1)
+
+    sub = cells[y0:y1, x0:x1]
+    sh, sw = sub.shape
+    sc = max(2, int(scale))
+    cw, ch = sw * sc, sh * sc
+
+    # 游戏风浅色战术配色（BGR）：未探索柔和冰蓝灰、可行走干净浅白青、墙体立体深石板蓝
+    unknown_mask = cv2.resize((sub < 0).astype(np.uint8), (cw, ch), interpolation=cv2.INTER_NEAREST) > 0
+    wall_raw = ((sub >= 55).astype(np.uint8)) * 255
+    wall_up = cv2.resize(wall_raw, (cw, ch), interpolation=cv2.INTER_LINEAR)
+    wall_smooth = cv2.GaussianBlur(wall_up, (3, 3), 0)
+    wall_mask = wall_smooth >= 110
+    wall_edge = cv2.dilate(wall_mask.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1).astype(bool) & (~wall_mask)
+
+    canvas = np.full((ch, cw, 3), (251, 249, 245), dtype=np.uint8)
+    canvas[unknown_mask] = (239, 234, 228)
+
+    # 1) 0.5m 战术网格标尺（仅绘制在自由空间内）
+    grid_step_px = max(8, int(round(0.50 / max(res, 1e-4) * sc)))
+    grid_layer = canvas.copy()
+    for gx in range(0, cw, grid_step_px):
+        cv2.line(grid_layer, (gx, 0), (gx, ch - 1), (235, 229, 221), 1, cv2.LINE_AA)
+    for gy in range(0, ch, grid_step_px):
+        cv2.line(grid_layer, (0, gy), (cw - 1, gy), (235, 229, 221), 1, cv2.LINE_AA)
+    canvas = np.where(unknown_mask[:, :, None], canvas, grid_layer)
+
+    # 2) 绘制圆润深石板墙体与柔和外阴影描边
+    canvas[wall_edge] = (176, 166, 154)
+    canvas[wall_mask] = (86, 68, 52)
+
+    def px(wx, wy):
+        cx_f, cy_f = world_to_cell(wx, wy)
+        return (int(round((cx_f - x0) * sc)), int(round((cy_f - y0) * sc)))
+
+    # 3) 巡检边界区（半透明淡青色填充 + 清晰实线边框）
+    if len(patrol_polygon) >= 3:
+        poly_pts = np.array([px(x, y) for x, y in patrol_polygon], dtype=np.int32)
+        overlay = canvas.copy()
+        cv2.fillPoly(overlay, [poly_pts], (244, 250, 232))
+        canvas = cv2.addWeighted(overlay, 0.35, canvas, 0.65, 0)
+        cv2.polylines(canvas, [poly_pts], True, (158, 188, 72), 2, cv2.LINE_AA)
+
+    # 4) 黄篮投放区（琥珀金图标 + 禁区虚光圈）
+    if basket_center_xy and len(basket_center_xy) >= 2:
+        bx, by = px(basket_center_xy[0], basket_center_xy[1])
+        r_px = max(8, int(round(float(basket_ignore_radius_m) / max(res, 1e-4) * sc)))
+        ov = canvas.copy()
+        cv2.circle(ov, (bx, by), r_px, (180, 232, 254), -1, cv2.LINE_AA)
+        canvas = cv2.addWeighted(ov, 0.32, canvas, 0.68, 0)
+        cv2.circle(canvas, (bx, by), r_px, (32, 165, 245), 2, cv2.LINE_AA)
+        box_r = max(6, int(round(0.16 / max(res, 1e-4) * sc)))
+        cv2.rectangle(canvas, (bx - box_r, by - box_r), (bx + box_r, by + box_r), (18, 178, 245), -1, cv2.LINE_AA)
+        cv2.rectangle(canvas, (bx - box_r, by - box_r), (bx + box_r, by + box_r), (14, 118, 196), 2, cv2.LINE_AA)
+        cv2.putText(canvas, 'BASKET', (bx - 24, by - box_r - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (16, 102, 180), 1, cv2.LINE_AA)
+
+    # 5) 历史运动轨迹尾迹 + 当前全局规划路径
+    if len(trail) > 1:
+        t_pts = np.array([px(x, y) for x, y in trail], dtype=np.int32)
+        cv2.polylines(canvas, [t_pts], False, (224, 196, 128), 2, cv2.LINE_AA)
+    if len(route) > 1:
+        r_pts = np.array([px(x, y) for x, y in route], dtype=np.int32)
+        cv2.polylines(canvas, [r_pts], False, (129, 185, 16), 3, cv2.LINE_AA)
+
+    # 6) 实时激光轮廓点（青蓝圆点）
+    for sx, sy in scan_points:
+        p = px(sx, sy)
+        if 0 <= p[0] < cw and 0 <= p[1] < ch:
+            cv2.circle(canvas, p, 2, (235, 165, 30), -1, cv2.LINE_AA)
+
+    # 7) 开放世界垃圾目标气泡（按状态区分颜色）
+    status_colors = {
+        'COLLECTED': ((129, 185, 16), (92, 148, 10)),
+        'IN_PROGRESS': ((246, 130, 59), (210, 92, 24)),
+        'PICKED_IN_TRANSIT': ((246, 130, 59), (210, 92, 24)),
+        'CONFIRMED': ((22, 115, 249), (12, 82, 200)),
+        'HINT': ((160, 148, 138), (110, 98, 88)),
+        'SKIP_TEMP': ((180, 175, 170), (120, 115, 110)),
+    }
+    for ent in (trash_entries or []):
+        st_name = str(ent.get('status') or '')
+        if st_name == 'GONE':
+            continue
+        mx, my = ent.get('map_x'), ent.get('map_y')
+        if mx is None or my is None:
+            continue
+        tp = px(mx, my)
+        fill_c, edge_c = status_colors.get(st_name, ((22, 115, 249), (12, 82, 200)))
+        cv2.circle(canvas, tp, 7, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(canvas, tp, 5, fill_c, -1, cv2.LINE_AA)
+        cv2.circle(canvas, tp, 7, edge_c, 1, cv2.LINE_AA)
+        tid = str(ent.get('id') or '')
+        if tid:
+            cv2.putText(canvas, tid, (tp[0] + 9, tp[1] + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.42, edge_c, 1, cv2.LINE_AA)
+
+    # 8) Go2 机器人玩家风三角图标 + 半透明 68° 前视视野扇形锥
+    if pose:
+        rx, ry, ang = float(pose[0]), float(pose[1]), float(pose[2])
+        rp = px(rx, ry)
+        fov_len = 0.85
+        fov_pts = [rp]
+        for deg in (-34, -17, 0, 17, 34):
+            a = ang + math.radians(deg)
+            fov_pts.append(px(rx + fov_len * math.cos(a), ry + fov_len * math.sin(a)))
+        ov = canvas.copy()
+        cv2.fillPoly(ov, [np.array(fov_pts, dtype=np.int32)], (250, 215, 165))
+        canvas = cv2.addWeighted(ov, 0.28, canvas, 0.72, 0)
+
+        # 玩家方向三角（红白双圈高辨识度）
+        tip = px(rx + 0.24 * math.cos(ang), ry + 0.24 * math.sin(ang))
+        left = px(rx - 0.14 * math.cos(ang) + 0.13 * math.sin(ang), ry - 0.14 * math.sin(ang) - 0.13 * math.cos(ang))
+        right = px(rx - 0.14 * math.cos(ang) - 0.13 * math.sin(ang), ry - 0.14 * math.sin(ang) + 0.13 * math.cos(ang))
+        tri = np.array([tip, left, right], dtype=np.int32)
+        cv2.circle(canvas, rp, 11, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.fillPoly(canvas, [tri], (68, 68, 239), cv2.LINE_AA)
+        cv2.polylines(canvas, [tri], True, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.circle(canvas, rp, 3, (255, 255, 255), -1, cv2.LINE_AA)
+
+    # 左下角 1.0m 比例尺
+    bar_px = max(16, int(round(1.0 / max(res, 1e-4) * sc)))
+    bx0, by0 = 14, ch - 14
+    if bx0 + bar_px + 48 < cw and by0 > 24:
+        cv2.line(canvas, (bx0, by0), (bx0 + bar_px, by0), (71, 85, 105), 2, cv2.LINE_AA)
+        cv2.line(canvas, (bx0, by0 - 4), (bx0, by0 + 4), (71, 85, 105), 2, cv2.LINE_AA)
+        cv2.line(canvas, (bx0 + bar_px, by0 - 4), (bx0 + bar_px, by0 + 4), (71, 85, 105), 2, cv2.LINE_AA)
+        cv2.putText(canvas, '1.0m', (bx0 + bar_px + 6, by0 + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (71, 85, 105), 1, cv2.LINE_AA)
+
+    return canvas
+
+
 def ros_loop(feeds):
     try:
         import rclpy
@@ -508,9 +748,11 @@ def ros_loop(feeds):
                 q = t.rotation
                 feeds.pose = (t.translation.x, t.translation.y,
                     math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)))
+                if not feeds.trail or math.hypot(feeds.pose[0]-feeds.trail[-1][0], feeds.pose[1]-feeds.trail[-1][1]) >= 0.08:
+                    feeds.trail.append((feeds.pose[0], feeds.pose[1]))
             except Exception:
                 feeds.pose = None
-            if latest[0] is not None and feeds.pose is not None and time.monotonic()-last_rendered > .5:
+            if latest[0] is not None and feeds.pose is not None and time.monotonic()-last_rendered > .4:
                 last_rendered = time.monotonic()
                 points = []
                 if scan[0] is not None and time.monotonic()-scan[1] < 1:
@@ -526,7 +768,29 @@ def ros_loop(feeds):
                                 points.append((t.translation.x+d*math.cos(a), t.translation.y+d*math.sin(a)))
                     except Exception:
                         pass
-                feeds.image('map', render_map(latest[0], feeds.route, feeds.pose, points))
+                ot_state = feeds._read_open_trash_state() or {}
+                try:
+                    from patrol_waypoint_runner import load_patrol_site_config
+                    site_cfg = load_patrol_site_config()
+                    poly = site_cfg.boundary_polygon
+                    b_xy = site_cfg.basket_center_xy
+                    b_r = site_cfg.ignore_drop_zone_radius_m
+                except Exception:
+                    poly, b_xy, b_r = (), (1.849, -0.216), 0.48
+                feeds.image(
+                    'map',
+                    render_tactical_map(
+                        latest[0],
+                        feeds.route,
+                        feeds.pose,
+                        points,
+                        trail=list(feeds.trail),
+                        patrol_polygon=poly,
+                        basket_center_xy=b_xy,
+                        basket_ignore_radius_m=b_r,
+                        trash_entries=ot_state.get('memory_entries') or (),
+                    ),
+                )
         node.destroy_node()
         rclpy.shutdown()
     except Exception as error:

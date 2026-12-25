@@ -377,3 +377,54 @@ def test_go2_thermal_summary_and_piper_carry_guard():
         'robot': {'q_deg': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 'enabled': [True]*6, 'gripper_width_mm': 35.4},
     }, require_payload=True)
     assert zero_ok is False
+
+
+def test_tactical_map_and_open_trash_rl_status_fields():
+    from pathlib import Path
+    from task_dashboard import render_tactical_map
+
+    cells = np.full((80, 80), -1, dtype=np.int16)
+    cells[20:60, 20:60] = 0
+    cells[20, 20:60] = 100
+    cells[59, 20:60] = 100
+    msg = NS(
+        info=NS(
+            width=80,
+            height=80,
+            resolution=0.05,
+            origin=NS(position=NS(x=0.0, y=0.0), orientation=NS(x=0.0, y=0.0, z=0.0, w=1.0)),
+        ),
+        data=cells.ravel().tolist(),
+    )
+    img = render_tactical_map(
+        msg,
+        route=[(1.5, 1.5), (2.2, 2.0)],
+        pose=(1.5, 1.5, 0.4),
+        scan_points=[(1.8, 1.8), (2.0, 1.6)],
+        trail=[(1.2, 1.2), (1.35, 1.35), (1.5, 1.5)],
+        patrol_polygon=[(1.1, 1.1), (2.8, 1.1), (2.8, 2.8), (1.1, 2.8)],
+        basket_center_xy=(2.2, 2.0),
+        basket_ignore_radius_m=0.48,
+        trash_entries=[
+            {'id': 'T01', 'map_x': 1.7, 'map_y': 2.2, 'status': 'CONFIRMED'},
+            {'id': 'T02', 'map_x': 2.4, 'map_y': 2.4, 'status': 'COLLECTED'},
+        ],
+        scale=4,
+    )
+    assert img.ndim == 3 and img.shape[2] == 3
+    assert img.shape[0] >= 160 and img.shape[1] >= 160
+    # 确认渲染出的战术地图包含多色层而非单色空白
+    assert int(img.std()) > 10
+
+    feeds = Feeds()
+    st = feeds.status()
+    assert 'rl_bridge' in st and isinstance(st['rl_bridge'], dict)
+    assert 'open_trash' in st
+
+    # 验证监看台启动脚本支持 RL 本地隔离域 (--rl / lo / Domain 10)
+    sh_src = (Path(__file__).resolve().parents[1] / 'run_task_dashboard.sh').read_text(encoding='utf-8')
+    assert '--rl' in sh_src and 'cyclonedds_local_lo.xml' in sh_src and 'GO2_RL_LOCAL_DOMAIN_ID:-10' in sh_src
+
+    # 验证前端 HTML 包含新增 RL 与 PiPER 安全联锁徽章
+    html_src = (Path(__file__).resolve().parents[1] / 'dashboard' / 'index.html').read_text(encoding='utf-8')
+    assert 'id="headerRlBadge"' in html_src and 'id="headerArmBadge"' in html_src
