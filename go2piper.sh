@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Go2 EDU (v19 RL) + PiPER-L 开放世界移动抓取 —— 单终端统一总控 CLI
+# Go2 EDU (v19 RL) + PiPER-L 控制脚本
 #
-# 目标：把原先需要手开 5~6 个终端、输入 12+ 条长命令的流程集成到 1 个终端，
-#       同时保留所有硬件动作的安全确认边界与全链路日志可观测性。
-#
-# 典型开机到关机完整流程（全程单终端）：
-#   1. ./go2piper.sh prepare        # 时钟/路由/无线转发/can0 + 板端双相机 + M4 监看台（不动硬件）
+# 标准运行顺序：
+#   1. ./go2piper.sh prepare        # 时钟/路由/无线转发/can0 + 板端双相机 + 监看台（不移动硬件）
 #   2. ./go2piper.sh recover        # 确认卧倒空载后：机械臂使能回贴背平衡位 [0,61,-6,0,-50,0]°
-#   3. ./go2piper.sh up             # 单命令在 4 窗格 tmux 中按序拉起 T1~T4 + 监看台切 --rl
-#   4. ./go2piper.sh stand          # 过 M0 机械臂贴背硬联锁 -> RL 缓起进 RL_ACTIVE（待 RViz 对齐）
-#   5. ./go2piper.sh run 1          # 单件彩排（或 run 3 定额3件 / run sweep 全场清场）
-#   6. ./go2piper.sh down           # 先 RL 缓趴确认 PASSIVE -> 逆序安全停 T4->T3->T2->T1 + 监看台
-#   7. ./go2piper.sh down           # 逆序安全停 T4->T3->T2->T1(单次SIGINT保护退出) + 停监看台 -> 断电
+#   3. ./go2piper.sh up             # 启动 T1板端RL -> T2雷达中继 -> T3桥接 -> T4定位 + 监看台 --rl
+#   4. ./go2piper.sh stand          # 核验贴背联锁 -> RL 缓起进 RL_ACTIVE（确认 RViz 对齐）
+#   5. ./go2piper.sh run 1          # 运行开放世界抓取（或 run 3 / run sweep）
+#   6. ./go2piper.sh park           # 确认趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
+#   7. ./go2piper.sh down           # 按序停止 T4->T3->T2->T1 + 停监看台 -> 断电
 # ==============================================================================
 set -euo pipefail
 
@@ -93,16 +90,16 @@ run_in_rl_domain() {
 
 print_usage() {
   cat <<'EOF'
-Go2 (v19 RL) + PiPER-L 单终端统一总控 CLI (./go2piper.sh)
+Go2 (v19 RL) + PiPER-L 控制台 (./go2piper.sh)
 
-日常标准操作顺序（全程只需 1 个终端）：
-  ./go2piper.sh prepare                 开机准备：板端时钟/无线/can0 + 双相机 + M4 监看台（不动硬件）
-  ./go2piper.sh recover                 【会动臂】确认卧倒空载后：机械臂使能回贴背平衡位 [0,61,-6,0,-50,0]°
-  ./go2piper.sh up [--no-rviz]          一键拉起 RL 四联后台 (T1板端RL -> T2雷达中继 -> T3桥接 -> T4定位) + 监看台切 --rl
-  ./go2piper.sh stand                   【会起身】过 M0 贴背硬联锁 -> RL 缓起进 RL_ACTIVE（等 RViz 激光对齐）
-  ./go2piper.sh run [1|3|sweep|<N>]     【会行走抓取】运行开放世界抓取（默认 1 件彩排；0 或 sweep 为全场清场）
-  ./go2piper.sh park                    【会动臂】确认已趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
-  ./go2piper.sh down                    【安全收尾】若未趴稳先缓趴 -> 逆序停 T4/T3/T2/T1 -> 停监看台 -> 断电提醒
+标准操作顺序：
+  ./go2piper.sh prepare                 系统与通信准备：时钟/无线/can0 + 双相机 + 监看台（不移动硬件）
+  ./go2piper.sh recover                 【会动臂】确认卧倒空载后：机械臂回贴背平衡位 [0,61,-6,0,-50,0]°
+  ./go2piper.sh up [--no-rviz]          启动四路后台 (T1板端RL -> T2雷达中继 -> T3桥接 -> T4定位) + 监看台 --rl
+  ./go2piper.sh stand                   【会起身】核验贴背联锁 -> RL 缓起进 RL_ACTIVE（确认 RViz 对齐）
+  ./go2piper.sh run [1|3|sweep|<N>]     【会行走抓取】运行开放世界抓取（默认 1 件；0 或 sweep 为清场）
+  ./go2piper.sh park                    【会动臂】确认趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
+  ./go2piper.sh down                    【安全收尾】若未趴稳先缓趴 -> 按序停 T4/T3/T2/T1 -> 停监看台 -> 断电提示
 
 常用辅助与单测命令：
   ./go2piper.sh lie                     【会缓趴】安全缓趴回 PASSIVE 并核验四小腿趴稳
@@ -132,7 +129,7 @@ cmd_prepare() {
   (cd "$REPO_ROOT/manipulation/piper_l" && GO2_MOTION_BACKEND="$backend" bash run_go2.sh status --transport wireless)
 
   echo "===================================================================="
-  echo "[3/3] 启动 M4 实时任务监看台 (http://127.0.0.1:8765)..."
+  echo "[3/3] 启动实时任务监看台 (http://127.0.0.1:8765)..."
   echo "===================================================================="
   local dash_flag="--wireless"
   [[ "$backend" != "rl" ]] || dash_flag="--rl"
@@ -294,19 +291,19 @@ EOF
   tmux select-layout -t "${TMUX_SESSION}:0" tiled >/dev/null 2>&1 || true
   echo "  [4/4] T4 lab_full_v1 纯定位已拉起 (use_rl_odom:=true, use_rviz:=$use_rviz)"
 
-  # 5) 确保 M4 监看台处于 --rl (Domain 10 / lo) 隔离域，以实时显示 2D 战术地图
-  echo "  [5/5] 切换/确认 M4 监看台运行在 --rl (Domain ${RL_DOMAIN_ID} / lo) 隔离域..."
+  # 5) 确保监看台运行在 --rl (Domain 10 / lo) 隔离域
+  echo "  [5/5] 切换/确认监看台运行在 --rl (Domain ${RL_DOMAIN_ID} / lo) 隔离域..."
   (cd "$REPO_ROOT/integration" && GO2_MOTION_BACKEND=rl bash run_task_dashboard.sh --start --rl)
 
   echo ""
-  echo "✅ [up 完成] 四联后台与 M4 监看台 (http://127.0.0.1:8765) 已全部就绪！"
+  echo "✅ [up 完成] 后台服务与监看台 (http://127.0.0.1:8765) 已就绪。"
   echo "👉 查看 4 路实时日志: ./go2piper.sh logs （退出查看按 Ctrl+B 再按 D）"
   echo "👉 下一步（确认周围清空、机械臂已贴背）：./go2piper.sh stand"
 }
 
 cmd_stand() {
   is_rl_bridge_fresh || { echo "[ERROR] RL 桥接未就绪，请先运行 ./go2piper.sh up" >&2; exit 1; }
-  echo "[stand] 正在执行 M0 机械臂贴背硬联锁检查并 RL 缓起进入 RL_ACTIVE..."
+  echo "[stand] 正在核验机械臂贴背联锁并 RL 缓起进入 RL_ACTIVE..."
   run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli stand"
   sleep 2
   run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli status"
