@@ -204,6 +204,24 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
         self.assertEqual(reason, "no_map_tf")
         self.assertIsNone(xy)
 
+    def test_fast_lock_streak_consistency_and_default_two_frames(self) -> None:
+        from integration.patrol_waypoint_runner import is_detection_streak_consistent, parse_args
+
+        p1 = {"map_xy": [1.20, 0.85], "body_x": 0.90, "body_y": 0.05}
+        p2 = {"map_xy": [1.28, 0.88], "body_x": 0.82, "body_y": 0.04}
+        p_jump = {"map_xy": [1.80, 0.85], "body_x": 1.40, "body_y": 0.05}
+        self.assertTrue(is_detection_streak_consistent(p1, p2))
+        self.assertFalse(is_detection_streak_consistent(p1, p_jump))
+        # 验证命令行默认已升级为 2 帧快锁
+        import sys
+        old_argv = sys.argv
+        try:
+            sys.argv = ["patrol_waypoint_runner.py"]
+            parsed = parse_args()
+            self.assertEqual(parsed.consecutive_frames, 2)
+        finally:
+            sys.argv = old_argv
+
 
 if __name__ == "__main__":
     unittest.main()

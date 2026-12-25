@@ -288,6 +288,27 @@ def compute_infield_sector_scan(
     return round(d_to_max, 2), round(span_deg + 5.0, 1), -1
 
 
+def is_detection_streak_consistent(
+    prev_rec: dict[str, Any],
+    cur_rec: dict[str, Any],
+    *,
+    max_map_jump_m: float = 0.22,
+    max_body_jump_m: float = 0.35,
+) -> bool:
+    """校验连续两帧检测在全局 map 或机体坐标下的空间一致性，防止单帧幽灵误检触发 2 帧快锁。"""
+    p_xy = prev_rec.get("map_xy")
+    c_xy = cur_rec.get("map_xy")
+    if isinstance(p_xy, (list, tuple)) and isinstance(c_xy, (list, tuple)) and len(p_xy) >= 2 and len(c_xy) >= 2:
+        return math.hypot(float(c_xy[0]) - float(p_xy[0]), float(c_xy[1]) - float(p_xy[1])) <= float(max_map_jump_m)
+    return (
+        math.hypot(
+            float(cur_rec.get("body_x", 0.0)) - float(prev_rec.get("body_x", 0.0)),
+            float(cur_rec.get("body_y", 0.0)) - float(prev_rec.get("body_y", 0.0)),
+        )
+        <= float(max_body_jump_m)
+    )
+
+
 def _read_detector_state(path: Path, *, max_age_s: float = 2.5) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -311,7 +332,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConfig) -> int:
     import rclpy
     from action_msgs.msg import GoalStatus
-    from geometry_msgs.msg import PoseStamped
+    from geometry_msgs.msg import PoseStamped, Twist
     from lifecycle_msgs.msg import State as LifecycleState
     from lifecycle_msgs.srv import GetState
     from nav2_msgs.action import NavigateToPose
@@ -319,6 +340,7 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
     from rclpy.duration import Duration
     from rclpy.node import Node
     from rclpy.time import Time
+    from std_srvs.srv import Trigger
     from tf2_ros import Buffer, TransformListener
 
     allowed_classes = {c.strip() for c in str(args.classes).split(",") if c.strip()}
@@ -333,6 +355,29 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
     tf_buffer = Buffer()
     _tf_listener = TransformListener(tf_buffer, node)
     nav_client = ActionClient(node, NavigateToPose, "/navigate_to_pose")
+    brake_cmd_pub = node.create_publisher(Twist, "/cmd_vel", 10)
+    rl_stop_cli = node.create_client(Trigger, "/go2_rl/stop")
+
+    def publish_zero_vel(count: int = 3) -> None:
+        z = Twist()
+        for _ in range(count):
+            brake_cmd_pub.publish(z)
+
+    def emergency_brake_now(goal_handle=None) -> None:
+        """双通道瞬时急停：立刻零速覆盖 /cmd_vel + 触发 /go2_rl/stop + 取消 Nav2 目标，将滑行压到最短。"""
+        publish_zero_vel(5)
+        if rl_stop_cli.service_is_ready():
+            try:
+                rl_stop_cli.call_async(Trigger.Request())
+            except Exception:
+                pass
+        if goal_handle is not None:
+            cancel_fut = goal_handle.cancel_goal_async()
+            c_end = time.monotonic() + 1.2
+            while time.monotonic() < c_end and not cancel_fut.done() and rclpy.ok():
+                publish_zero_vel(1)
+                rclpy.spin_once(node, timeout_sec=0.03)
+        publish_zero_vel(3)
     lifecycle_nodes = (
         "planner_server",
         "controller_server",
@@ -507,12 +552,24 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
             if c not in present:
                 streak.pop(c, None)
         ready_hits: list[dict[str, Any]] = []
+        prebrake_triggered = False
+        need_frames = max(1, int(args.consecutive_frames))
         for c, rec in present.items():
-            streak.setdefault(c, []).append(rec)
-            if len(streak[c]) >= max(1, int(args.consecutive_frames)):
+            prev_list = streak.get(c)
+            if prev_list and not is_detection_streak_consistent(prev_list[-1], rec):
+                streak[c] = [rec]
+            else:
+                streak.setdefault(c, []).append(rec)
+            if len(streak[c]) >= need_frames:
                 ready_hits.append(rec)
+            elif len(streak[c]) == 1 and float(rec["body_x"]) <= 1.25 and float(rec["confidence"]) >= 0.40:
+                prebrake_triggered = True
         if ready_hits:
+            publish_zero_vel(3)
             return min(ready_hits, key=lambda r: float(r["body_x"]))
+        if prebrake_triggered:
+            # 首帧命中近距高置信目标即轻发零速脉冲降冲量，等下一帧 3D 一致性确认后瞬时停稳
+            publish_zero_vel(2)
         return None
 
     def refine_hit_after_stop(hit: dict[str, Any], settle_s: float = 0.55) -> dict[str, Any]:
@@ -660,10 +717,13 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                     rclpy.spin_once(node, timeout_sec=0.04)
                     hit = poll_detector()
                     if hit is not None:
-                        if send_fut.done() and send_fut.result() is not None and send_fut.result().accepted:
-                            send_fut.result().cancel_goal_async()
-                            rclpy.spin_once(node, timeout_sec=0.1)
-                        hit = refine_hit_after_stop(hit)
+                        gh_tmp = (
+                            send_fut.result()
+                            if (send_fut.done() and send_fut.result() is not None and send_fut.result().accepted)
+                            else None
+                        )
+                        emergency_brake_now(gh_tmp)
+                        hit = refine_hit_after_stop(hit, settle_s=0.45)
                         if args.result_file:
                             _atomic_write_json(
                                 args.result_file,
@@ -693,15 +753,12 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                     hit = poll_detector()
                     if hit is not None:
                         print(
-                            f"[WAYPOINT-PATROL HIT] 前往 {label} 途中连续 {args.consecutive_frames} 帧锁定 "
-                            f"{hit['class_name']} body=({hit['body_x']:.2f},{hit['body_y']:+.2f}) map={hit['map_xy']}！立即取消 Nav2 目标。",
+                            f"[WAYPOINT-PATROL HIT] 前往 {label} 途中连续 {args.consecutive_frames} 帧(3D一致)锁定 "
+                            f"{hit['class_name']} body=({hit['body_x']:.2f},{hit['body_y']:+.2f}) map={hit['map_xy']}！立即双通道急停。",
                             flush=True,
                         )
-                        cancel_fut = goal_handle.cancel_goal_async()
-                        c_end = time.monotonic() + 1.5
-                        while time.monotonic() < c_end and not cancel_fut.done() and rclpy.ok():
-                            rclpy.spin_once(node, timeout_sec=0.04)
-                        hit = refine_hit_after_stop(hit)
+                        emergency_brake_now(goal_handle)
+                        hit = refine_hit_after_stop(hit, settle_s=0.45)
                         if args.result_file:
                             _atomic_write_json(
                                 args.result_file,
@@ -842,7 +899,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--exclude-file", type=Path, default=None, help="已抓取/已跳过目标的 map 坐标排斥 JSON 文件")
     ap.add_argument("--exclude-radius-m", type=float, default=0.28, help="排斥坐标半径 (m)")
     ap.add_argument("--last-found-xy", type=str, default="", help="上一轮发现物体的 map 坐标 x,y（用于优先巡检另一半区）")
-    ap.add_argument("--consecutive-frames", type=int, default=3)
+    ap.add_argument("--consecutive-frames", type=int, default=2)
     ap.add_argument("--server-timeout-s", type=float, default=45.0)
     ap.add_argument("--per-waypoint-timeout-s", type=float, default=45.0)
     ap.add_argument("--timeout-s", type=float, default=180.0)
