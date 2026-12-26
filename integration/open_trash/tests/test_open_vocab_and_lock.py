@@ -187,6 +187,32 @@ class TestOpenVocabAndApproachLock(unittest.TestCase):
         self.assertEqual(len(out2), 1)
         self.assertEqual(out2[0]["track_id"], "t02_cube")
 
+    def test_imu_pitch_compensation_adjusts_camera_mount_sign_correctly(self) -> None:
+        import json, tempfile, time
+        from integration.camera_mount import CameraMount
+        from integration.open_trash.front_yoloe_detector import (
+            compute_pitch_compensated_mount,
+            read_live_imu_pitch_deg,
+        )
+
+        base = CameraMount(forward_offset_m=0.179, lateral_offset_m=-0.009, height_m=0.399, pitch_down_deg=40.34)
+        # 抬头后仰 (pitch_deg = -3.0) -> 有效下俯角减小为 37.34°
+        m_up = compute_pitch_compensated_mount(base, -3.0)
+        self.assertAlmostEqual(m_up.pitch_down_deg, 37.34, places=2)
+        # 低头前倾 (pitch_deg = +4.0) -> 有效下俯角增大为 44.34°
+        m_dn = compute_pitch_compensated_mount(base, 4.0)
+        self.assertAlmostEqual(m_dn.pitch_down_deg, 44.34, places=2)
+        # 无 IMU 数据时保持静态外参不变
+        self.assertEqual(compute_pitch_compensated_mount(base, None).pitch_down_deg, 40.34)
+
+        # 读取新鲜桥接 JSON 与过期拒绝
+        with tempfile.TemporaryDirectory() as td:
+            sf = Path(td) / "bridge.json"
+            sf.write_text(json.dumps({"wall_ts": time.time(), "lowstate_fresh": True, "pitch_deg": -2.8}), encoding="utf-8")
+            self.assertAlmostEqual(read_live_imu_pitch_deg(sf), -2.8, places=2)
+            sf.write_text(json.dumps({"wall_ts": time.time() - 10.0, "lowstate_fresh": True, "pitch_deg": -2.8}), encoding="utf-8")
+            self.assertIsNone(read_live_imu_pitch_deg(sf))
+
 
 if __name__ == "__main__":
     unittest.main()

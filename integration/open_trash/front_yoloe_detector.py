@@ -261,6 +261,57 @@ class ApproachLockFilter:
         }
 
 
+DEFAULT_RL_BRIDGE_STATE = Path(os.environ.get("GO2_RL_BRIDGE_STATE_FILE", "/tmp/go2_rl_bridge_state.json"))
+
+
+def read_live_imu_pitch_deg(
+    state_file: Path | None = None,
+    *,
+    max_age_s: float = 1.5,
+    max_abs_deg: float = 12.0,
+) -> float | None:
+    """只读读取本机 RL 桥接状态中的实时 IMU 俯仰角 pitch_deg（REP-103: 正值低头、负值抬头）。"""
+    path = Path(state_file) if state_file is not None else DEFAULT_RL_BRIDGE_STATE
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not doc.get("lowstate_fresh"):
+            return None
+        wall_ts = float(doc.get("wall_ts", 0.0))
+        age = time.time() - wall_ts
+        if not (0.0 <= age <= float(max_age_s)):
+            return None
+        pitch = doc.get("pitch_deg")
+        if not isinstance(pitch, (int, float)) or not math.isfinite(float(pitch)):
+            return None
+        return max(-float(max_abs_deg), min(float(max_abs_deg), float(pitch)))
+    except Exception:
+        return None
+
+
+def compute_pitch_compensated_mount(
+    base_mount: CameraMount,
+    imu_pitch_deg: float | None,
+    *,
+    min_pitch_down_deg: float = 25.0,
+    max_pitch_down_deg: float = 55.0,
+) -> CameraMount:
+    """结合实时机身俯仰角动态修正相机下俯角：pitch>0(低头)增大下俯角，pitch<0(抬头)减小下俯角。"""
+    if imu_pitch_deg is None or not math.isfinite(float(imu_pitch_deg)):
+        return base_mount
+    eff_pitch = max(
+        float(min_pitch_down_deg),
+        min(float(max_pitch_down_deg), float(base_mount.pitch_down_deg) + float(imu_pitch_deg)),
+    )
+    return CameraMount(
+        forward_offset_m=base_mount.forward_offset_m,
+        lateral_offset_m=base_mount.lateral_offset_m,
+        height_m=base_mount.height_m,
+        pitch_down_deg=eff_pitch,
+    )
+
+
 def apply_physical_filter_3d_detailed(
     raw_items: list[dict[str, Any]],
     depth_m: np.ndarray,
@@ -545,21 +596,28 @@ def main() -> int:
                 raw_items = []
             inf_s = time.perf_counter() - inf_t0
 
+            imu_pitch_deg = read_live_imu_pitch_deg()
+            eff_mount = compute_pitch_compensated_mount(camera_mount, imu_pitch_deg)
             phys_dets, dropped_dets = apply_physical_filter_3d_detailed(
                 raw_items,
                 frame.aligned_depth_m,
                 frame.intrinsics,
                 depth_filter,
-                camera_mount,
+                eff_mount,
                 phys_cfg,
             )
             now_m = time.monotonic()
             if (raw_items or dropped_dets) and (now_m - last_diag_log) >= 2.0:
                 last_diag_log = now_m
                 drop_brief = ", ".join(f"{x['label']}:{x['reason']}" for x in dropped_dets[:4])
+                pitch_note = (
+                    f" 俯仰补偿={imu_pitch_deg:+.1f}°(有效下俯={eff_mount.pitch_down_deg:.1f}°)"
+                    if imu_pitch_deg is not None
+                    else ""
+                )
                 print(
                     f"[前视视觉] 原始检出={len(raw_items)} 通过3D过滤={len(phys_dets)} "
-                    f"过滤={len(dropped_dets)}" + (f" ({drop_brief})" if drop_brief else ""),
+                    f"过滤={len(dropped_dets)}{pitch_note}" + (f" ({drop_brief})" if drop_brief else ""),
                     flush=True,
                 )
             open_dets = tracker.update(phys_dets, capture_ts_mono)
