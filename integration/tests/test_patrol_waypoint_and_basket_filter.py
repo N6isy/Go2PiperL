@@ -247,6 +247,18 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
         self.assertEqual(len(h3), 1)
         self.assertEqual(h3[0]["class_name"], "crumpled paper ball")
 
+    def test_false_alarm_suppressor_prevents_repeated_stop_loop_and_expires(self) -> None:
+        from integration.patrol_waypoint_runner import FalseAlarmSuppressor
+
+        sup = FalseAlarmSuppressor(radius_m=0.35, ttl_s=20.0)
+        sup.add([1.50, 0.90], now_mono=100.0)
+        # 冷却期内同位置 0.25m 处必须屏蔽，避免原地反复急停死循环
+        self.assertTrue(sup.is_suppressed([1.70, 0.95], now_mono=105.0))
+        # 远处合法目标不受影响
+        self.assertFalse(sup.is_suppressed([2.30, 0.90], now_mono=105.0))
+        # 超过冷却期后自动解除
+        self.assertFalse(sup.is_suppressed([1.50, 0.90], now_mono=125.0))
+
 
 if __name__ == "__main__":
     unittest.main()

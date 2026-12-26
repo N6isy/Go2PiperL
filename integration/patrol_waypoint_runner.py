@@ -288,6 +288,46 @@ def compute_infield_sector_scan(
     return round(d_to_max, 2), round(span_deg + 5.0, 1), -1
 
 
+PATROL_TRASH_CN: dict[str, str] = {
+    "bowl": "碗",
+    "yellow cube": "黄色立方体",
+    "yellow_cube": "黄色立方体",
+    "crumpled paper ball": "废纸团",
+    "crumpled_paper_ball": "废纸团",
+    "zucchini": "西葫芦",
+    "banana": "香蕉",
+}
+
+
+def patrol_label_cn(label: str) -> str:
+    return PATROL_TRASH_CN.get(str(label or "").strip().lower(), str(label or ""))
+
+
+class FalseAlarmSuppressor:
+    """临时虚警屏蔽器：静止复核确认为误检后，在半径 radius_m 内冷却 ttl_s 秒，防止原地反复急停死循环。"""
+
+    def __init__(self, *, radius_m: float = 0.35, ttl_s: float = 20.0) -> None:
+        self.radius_m = float(radius_m)
+        self.ttl_s = float(ttl_s)
+        self._items: list[tuple[float, float, float]] = []
+
+    def add(self, map_xy: tuple[float, float] | list[float] | None, now_mono: float) -> None:
+        if not map_xy or len(map_xy) < 2:
+            return
+        self._prune(now_mono)
+        self._items.append((float(map_xy[0]), float(map_xy[1]), float(now_mono) + self.ttl_s))
+
+    def is_suppressed(self, map_xy: tuple[float, float] | list[float] | None, now_mono: float) -> bool:
+        if not map_xy or len(map_xy) < 2:
+            return False
+        self._prune(now_mono)
+        ox, oy = float(map_xy[0]), float(map_xy[1])
+        return any(math.hypot(ox - fx, oy - fy) <= self.radius_m for fx, fy, _exp in self._items)
+
+    def _prune(self, now_mono: float) -> None:
+        self._items = [it for it in self._items if it[2] > float(now_mono)]
+
+
 def update_spatial_detection_window(
     window: list[list[dict[str, Any]]],
     current_records: list[dict[str, Any]],
@@ -503,6 +543,7 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
 
     streak: dict[str, list[dict[str, Any]]] = {}
     spatial_window: list[list[dict[str, Any]]] = []
+    false_alarms = FalseAlarmSuppressor(radius_m=0.35, ttl_s=20.0)
     candidate_clusters: list[dict[str, Any]] = []
     excluded_xy: list[tuple[float, float]] = []
     if getattr(args, "exclude_file", None) and Path(args.exclude_file).is_file():
@@ -592,7 +633,7 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                         flush=True,
                     )
                 continue
-            if _is_excluded_xy(obj_xy):
+            if _is_excluded_xy(obj_xy) or false_alarms.is_suppressed(obj_xy, time.monotonic()):
                 continue
             rec = {
                 "class_name": cname,
@@ -605,21 +646,96 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
             if cname not in present or bx < present[cname]["body_x"]:
                 present[cname] = rec
 
-        need_frames = max(1, int(args.consecutive_frames))
         current_recs = list(present.values())
-        ready_hits = update_spatial_detection_window(
-            spatial_window,
-            current_recs,
-            window_size=max(3, need_frames + 1),
-            min_hits=need_frames,
-            spatial_radius_m=0.32,
-        )
-        if ready_hits:
+        # 单帧触发模式（宁可错杀绝不放过）：任意 1 帧在合法巡检区内检出目标（<=2.30m）即返回，由调用方立刻急停并静止复核
+        near_suspects = [r for r in current_recs if float(r["body_x"]) <= 2.30]
+        if near_suspects:
             publish_zero_vel(3)
-            return min(ready_hits, key=lambda r: float(r["body_x"]))
-        if any(float(r["body_x"]) <= 1.35 and float(r["confidence"]) >= 0.30 for r in current_recs):
-            # 首帧命中近距目标即轻发零速脉冲降冲量，等滑窗第 2 帧确认后瞬时停稳
-            publish_zero_vel(2)
+            return min(near_suspects, key=lambda r: float(r["body_x"]))
+        return None
+
+    def verify_suspect_stationary(
+        suspect: dict[str, Any],
+        *,
+        verify_s: float = 1.25,
+        min_hits: int = 2,
+    ) -> dict[str, Any] | None:
+        """双通道急停彻底停稳后，在无运动模糊的静止画面中复核目标（1.25s 内同位置命中 >= min_hits 帧即确认，否则判虚警）。"""
+        nonlocal last_seq
+        # 停稳消抖 0.25s，让机身俯仰与相机缓冲排空旧运动帧
+        settle_until = time.monotonic() + 0.25
+        while time.monotonic() < settle_until and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.04)
+            st_skip = _read_detector_state(args.detector_state_file, max_age_s=1.5)
+            if st_skip is not None:
+                last_seq = max(last_seq, int(st_skip.get("seq", 0)))
+
+        end_t = time.monotonic() + max(0.5, float(verify_s))
+        orig_xy = suspect.get("map_xy")
+        matched: list[dict[str, Any]] = []
+        need = max(1, int(min_hits))
+        while time.monotonic() < end_t and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.04)
+            st = _read_detector_state(args.detector_state_file, max_age_s=1.5)
+            if st is None:
+                continue
+            seq = int(st.get("seq", 0))
+            if seq <= last_seq:
+                continue
+            last_seq = seq
+            mpose = get_map_pose()
+            best_d = 0.45
+            frame_best: dict[str, Any] | None = None
+            for t in (st.get("targets") or []):
+                cname = str(t.get("class_name", ""))
+                if cname not in allowed_classes:
+                    continue
+                try:
+                    bx, by, conf = float(t["body_x"]), float(t["body_y"]), float(t["confidence"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                ok, _r, obj_xy = is_target_allowed_in_map(mpose, bx, by, site_cfg)
+                if not ok or _is_excluded_xy(obj_xy):
+                    continue
+                if isinstance(orig_xy, list) and len(orig_xy) >= 2 and obj_xy is not None:
+                    d_pos = math.hypot(obj_xy[0] - float(orig_xy[0]), obj_xy[1] - float(orig_xy[1]))
+                else:
+                    d_pos = math.hypot(bx - float(suspect["body_x"]), by - float(suspect["body_y"]))
+                if d_pos <= best_d:
+                    best_d = d_pos
+                    frame_best = {
+                        "class_name": cname,
+                        "body_x": bx,
+                        "body_y": by,
+                        "confidence": conf,
+                        "map_xy": list(obj_xy) if obj_xy is not None else orig_xy,
+                    }
+            if frame_best is not None:
+                matched.append(frame_best)
+                if len(matched) >= max(need, 2) and (time.monotonic() - (end_t - float(verify_s))) >= 0.45:
+                    break
+
+        if len(matched) >= need:
+            best_item = max(matched, key=lambda x: float(x["confidence"]))
+            med_bx = sorted(float(x["body_x"]) for x in matched)[len(matched) // 2]
+            med_by = sorted(float(x["body_y"]) for x in matched)[len(matched) // 2]
+            confirmed = dict(best_item)
+            confirmed["body_x"] = round(med_bx, 4)
+            confirmed["body_y"] = round(med_by, 4)
+            print(
+                f"[巡检复核通过] 确认目标 {patrol_label_cn(confirmed['class_name'])} "
+                f"(静止命中 {len(matched)} 帧, 置信度={confirmed['confidence']*100:.0f}%, "
+                f"前={confirmed['body_x']:.2f}m, 左={confirmed['body_y']:+.2f}m) -> 立即进入靠近抓取！",
+                flush=True,
+            )
+            return confirmed
+
+        false_alarms.add(orig_xy, time.monotonic())
+        print(
+            f"[巡检复核排除] 静止复核 {verify_s:.1f}s 仅命中 {len(matched)}/{need} 帧 "
+            f"({patrol_label_cn(suspect['class_name'])})，判为移动虚警；屏蔽该点 0.35m 并继续巡检。",
+            flush=True,
+        )
         return None
 
     def refine_hit_after_stop(hit: dict[str, Any], settle_s: float = 0.55) -> dict[str, Any]:
@@ -690,23 +806,25 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
             hit = poll_detector()
             if hit is not None:
                 print(
-                    f"[WAYPOINT-PATROL HIT] 预热期间眼前锁定 {hit['class_name']} "
-                    f"body=({hit['body_x']:.2f},{hit['body_y']:+.2f}) map={hit['map_xy']}！",
+                    f"[巡检停步复核] 预热期间疑似发现 {patrol_label_cn(hit['class_name'])} "
+                    f"(前={hit['body_x']:.2f}m, 左={hit['body_y']:+.2f}m, 置信度={hit['confidence']*100:.0f}%) -> 静止复核…",
                     flush=True,
                 )
-                if args.result_file:
-                    _atomic_write_json(
-                        args.result_file,
-                        {
-                            "found": True,
-                            "source": "waypoint_patrol",
-                            "waypoint": "PREWARM",
-                            **hit,
-                            "candidates": _export_extra_candidates(hit),
-                            "wall_s": time.time(),
-                        },
-                    )
-                return 0
+                confirmed = verify_suspect_stationary(hit, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                if confirmed is not None:
+                    if args.result_file:
+                        _atomic_write_json(
+                            args.result_file,
+                            {
+                                "found": True,
+                                "source": "waypoint_patrol",
+                                "waypoint": "PREWARM",
+                                **confirmed,
+                                "candidates": _export_extra_candidates(confirmed),
+                                "wall_s": time.time(),
+                            },
+                        )
+                    return 0
 
         robot_xy = (mpose[0], mpose[1]) if mpose is not None else None
         if mpose is not None:
@@ -737,32 +855,39 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                 break
             hit = poll_detector()
             if hit is not None:
-                print(f"[WAYPOINT-PATROL HIT] 在起步前锁定 {hit['class_name']} map={hit['map_xy']}！", flush=True)
-                if args.result_file:
-                    _atomic_write_json(
-                        args.result_file,
-                        {
-                            "found": True,
-                            "source": "waypoint_patrol",
-                            "waypoint": label,
-                            **hit,
-                            "candidates": _export_extra_candidates(hit),
-                            "wall_s": time.time(),
-                        },
-                    )
-                return 0
+                print(
+                    f"[巡检停步复核] 起步前疑似发现 {patrol_label_cn(hit['class_name'])} "
+                    f"(前={hit['body_x']:.2f}m, 左={hit['body_y']:+.2f}m) -> 静止复核…",
+                    flush=True,
+                )
+                confirmed = verify_suspect_stationary(hit, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                if confirmed is not None:
+                    if args.result_file:
+                        _atomic_write_json(
+                            args.result_file,
+                            {
+                                "found": True,
+                                "source": "waypoint_patrol",
+                                "waypoint": label,
+                                **confirmed,
+                                "candidates": _export_extra_candidates(confirmed),
+                                "wall_s": time.time(),
+                            },
+                        )
+                    return 0
 
-            # 首个航点允许 1 次冷启动 TF 竞态秒拒重试，避免刚 ACTIVE 首帧报 Extrapolation into the past 直接跳过 WP
-            max_goal_attempts = 2 if goal_idx == 0 else 1
+            # 每个航点支持：冷启动重试 + 最多 3 次“单帧急停 -> 静止复核 -> 判虚警后续走当前航点”
+            max_goal_attempts = 4 if goal_idx == 0 else 3
             for attempt_idx in range(1, max_goal_attempts + 1):
                 if time.monotonic() >= mission_deadline or not rclpy.ok():
                     break
-                retry_tag = " (首点冷启动重试)" if attempt_idx > 1 else ""
-                print(f"[WAYPOINT-PATROL] 前往 {label}{retry_tag}: ({gx:.2f}, {gy:.2f}, yaw={gyaw:+.0f}deg)...", flush=True)
+                retry_tag = f" (续行第 {attempt_idx} 次)" if attempt_idx > 1 else ""
+                print(f"[巡检导航] 前往航点 {label}{retry_tag}: ({gx:.2f}, {gy:.2f}, 朝向={gyaw:+.0f}°)", flush=True)
                 goal_sent_at = time.monotonic()
                 send_fut = nav_client.send_goal_async(make_goal(gx, gy, gyaw))
                 goal_handle = None
                 send_deadline = time.monotonic() + 8.0
+                resume_after_false_alarm = False
                 while time.monotonic() < send_deadline and rclpy.ok():
                     rclpy.spin_once(node, timeout_sec=0.04)
                     hit = poll_detector()
@@ -772,27 +897,37 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                             if (send_fut.done() and send_fut.result() is not None and send_fut.result().accepted)
                             else None
                         )
+                        print(
+                            f"[巡检停步复核] 疑似发现 {patrol_label_cn(hit['class_name'])} "
+                            f"(前={hit['body_x']:.2f}m, 左={hit['body_y']:+.2f}m, 置信度={hit['confidence']*100:.0f}%) -> 立即急停复核…",
+                            flush=True,
+                        )
                         emergency_brake_now(gh_tmp)
-                        hit = refine_hit_after_stop(hit, settle_s=0.45)
-                        if args.result_file:
-                            _atomic_write_json(
-                                args.result_file,
-                                {
-                                    "found": True,
-                                    "source": "waypoint_patrol",
-                                    "waypoint": label,
-                                    **hit,
-                                    "candidates": _export_extra_candidates(hit),
-                                    "wall_s": time.time(),
-                                },
-                            )
-                        return 0
+                        confirmed = verify_suspect_stationary(hit, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                        if confirmed is not None:
+                            if args.result_file:
+                                _atomic_write_json(
+                                    args.result_file,
+                                    {
+                                        "found": True,
+                                        "source": "waypoint_patrol",
+                                        "waypoint": label,
+                                        **confirmed,
+                                        "candidates": _export_extra_candidates(confirmed),
+                                        "wall_s": time.time(),
+                                    },
+                                )
+                            return 0
+                        resume_after_false_alarm = True
+                        break
                     if send_fut.done():
                         goal_handle = send_fut.result()
                         break
 
+                if resume_after_false_alarm:
+                    continue
                 if goal_handle is None or not goal_handle.accepted:
-                    print(f"[WAYPOINT-PATROL WARN] 目标 {label} 未被 Nav2 接受，跳过继续下一个视点", flush=True)
+                    print(f"[巡检警告] 航点 {label} 未被 Nav2 接受，继续下一个视点", flush=True)
                     break
 
                 res_fut = goal_handle.get_result_async()
@@ -803,25 +938,28 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                     hit = poll_detector()
                     if hit is not None:
                         print(
-                            f"[WAYPOINT-PATROL HIT] 前往 {label} 途中连续 {args.consecutive_frames} 帧(3D一致)锁定 "
-                            f"{hit['class_name']} body=({hit['body_x']:.2f},{hit['body_y']:+.2f}) map={hit['map_xy']}！立即双通道急停。",
+                            f"[巡检停步复核] 前往 {label} 途中疑似发现 {patrol_label_cn(hit['class_name'])} "
+                            f"(前={hit['body_x']:.2f}m, 左={hit['body_y']:+.2f}m, 置信度={hit['confidence']*100:.0f}%) -> 立即双通道急停并静止复核！",
                             flush=True,
                         )
                         emergency_brake_now(goal_handle)
-                        hit = refine_hit_after_stop(hit, settle_s=0.45)
-                        if args.result_file:
-                            _atomic_write_json(
-                                args.result_file,
-                                {
-                                    "found": True,
-                                    "source": "waypoint_patrol",
-                                    "waypoint": label,
-                                    **hit,
-                                    "candidates": _export_extra_candidates(hit),
-                                    "wall_s": time.time(),
-                                },
-                            )
-                        return 0
+                        confirmed = verify_suspect_stationary(hit, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                        if confirmed is not None:
+                            if args.result_file:
+                                _atomic_write_json(
+                                    args.result_file,
+                                    {
+                                        "found": True,
+                                        "source": "waypoint_patrol",
+                                        "waypoint": label,
+                                        **confirmed,
+                                        "candidates": _export_extra_candidates(confirmed),
+                                        "wall_s": time.time(),
+                                    },
+                                )
+                            return 0
+                        resume_after_false_alarm = True
+                        break
                     if res_fut.done():
                         status = int(res_fut.result().status)
                         elapsed_leg_s = time.monotonic() - goal_sent_at
@@ -842,19 +980,21 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                                 rclpy.spin_once(node, timeout_sec=0.05)
                                 hit_rec = poll_detector()
                                 if hit_rec is not None:
-                                    if args.result_file:
-                                        _atomic_write_json(
-                                            args.result_file,
-                                            {
-                                                "found": True,
-                                                "source": "waypoint_patrol",
-                                                "waypoint": label,
-                                                **hit_rec,
-                                                "candidates": _export_extra_candidates(hit_rec),
-                                                "wall_s": time.time(),
-                                            },
-                                        )
-                                    return 0
+                                    confirmed_rec = verify_suspect_stationary(hit_rec, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                                    if confirmed_rec is not None:
+                                        if args.result_file:
+                                            _atomic_write_json(
+                                                args.result_file,
+                                                {
+                                                    "found": True,
+                                                    "source": "waypoint_patrol",
+                                                    "waypoint": label,
+                                                    **confirmed_rec,
+                                                    "candidates": _export_extra_candidates(confirmed_rec),
+                                                    "wall_s": time.time(),
+                                                },
+                                            )
+                                        return 0
                             cur_pose = get_map_pose()
                             if aborted_streak >= 4:
                                 print(
@@ -880,6 +1020,9 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                             aborted_streak = 0
                         break
 
+                if resume_after_false_alarm:
+                    continue
+
                 if fast_first_abort:
                     wait_end = min(mission_deadline, time.monotonic() + 0.8)
                     while time.monotonic() < wait_end and rclpy.ok():
@@ -887,7 +1030,7 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                     continue
 
                 if not res_fut.done():
-                    print(f"[WAYPOINT-PATROL WARN] {label} 单段超时 ({float(args.per_waypoint_timeout_s):.0f}s)，取消当前目标继续下一个视点", flush=True)
+                    print(f"[巡检警告] 航点 {label} 单段超时 ({float(args.per_waypoint_timeout_s):.0f}s)，取消当前目标继续下一个视点", flush=True)
                     cancel_fut = goal_handle.cancel_goal_async()
                     c_end = time.monotonic() + 1.5
                     while time.monotonic() < c_end and not cancel_fut.done() and rclpy.ok():
@@ -900,20 +1043,21 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                     rclpy.spin_once(node, timeout_sec=0.04)
                     hit = poll_detector()
                     if hit is not None:
-                        print(f"[WAYPOINT-PATROL HIT] 在 {label} 驻停锁定 {hit['class_name']} map={hit['map_xy']}！", flush=True)
-                        if args.result_file:
-                            _atomic_write_json(
-                                args.result_file,
-                                {
-                                    "found": True,
-                                    "source": "waypoint_patrol",
-                                    "waypoint": label,
-                                    **hit,
-                                    "candidates": _export_extra_candidates(hit),
-                                    "wall_s": time.time(),
-                                },
-                            )
-                        return 0
+                        confirmed_dwell = verify_suspect_stationary(hit, verify_s=1.25, min_hits=max(1, int(args.consecutive_frames)))
+                        if confirmed_dwell is not None:
+                            if args.result_file:
+                                _atomic_write_json(
+                                    args.result_file,
+                                    {
+                                        "found": True,
+                                        "source": "waypoint_patrol",
+                                        "waypoint": label,
+                                        **confirmed_dwell,
+                                        "candidates": _export_extra_candidates(confirmed_dwell),
+                                        "wall_s": time.time(),
+                                    },
+                                )
+                            return 0
                     if GoalStatus.STATUS_CANCELED == -1:  # pragma: no cover
                         break
                 break
