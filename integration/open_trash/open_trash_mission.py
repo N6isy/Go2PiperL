@@ -93,6 +93,30 @@ class MissionRobotAdapter(Protocol):
     def return_and_drop(self, memory: SpatialTrashMemory) -> bool: ...
 
 
+TRASH_CN_NAMES: dict[str, str] = {
+    "bowl": "碗",
+    "yellow cube": "黄色立方体",
+    "yellow_cube": "黄色立方体",
+    "crumpled paper ball": "废纸团",
+    "crumpled_paper_ball": "废纸团",
+    "zucchini": "西葫芦",
+    "banana": "香蕉",
+}
+
+STOP_REASON_CN: dict[str, str] = {
+    "TARGET_COUNT_REACHED": "已达目标件数，任务圆满完成",
+    "AREA_CLEAN_EARLY_STOP": "场地内已无剩余目标，安全收工",
+    "MAX_ATTEMPTS_REACHED": "已达最大尝试次数上限，安全收工",
+    "ARM_NOT_STOWED_SAFE_STOP": "机械臂未确认收回贴背位，拒绝起立安全停机",
+    "RETURN_OR_DROP_FAILED": "返篮或投篮异常，已安全缓趴停止",
+}
+
+
+def trash_cn(label: str | None) -> str:
+    k = str(label or "").strip().lower()
+    return TRASH_CN_NAMES.get(k, str(label or "目标物体"))
+
+
 class OpenTrashMissionController:
     """开放世界定额/清场总编排核心状态机。"""
 
@@ -119,9 +143,16 @@ class OpenTrashMissionController:
         self._need_backoff_before_next_cycle = False
         self._nav_fail_counts: dict[str, int] = {}
 
+        now_iso = datetime.now().isoformat(timespec="seconds")
         if resume and self.ledger_path.is_file():
             self.ledger = json.loads(self.ledger_path.read_text(encoding="utf-8"))
             self.target_count = int(self.ledger.get("target_count", target_count))
+            self.ledger["status"] = "running"
+            self.ledger["pid"] = os.getpid()
+            self.ledger["stop_reason"] = None
+            self.ledger["finished_at"] = None
+            self.ledger.setdefault("started_at", now_iso)
+            self.ledger["cycle_started_at"] = now_iso
             # 断点续跑时，将上次异常中断遗留的在途/进行中状态安全复位
             for e in self.memory.entries:
                 if e.status == "IN_PROGRESS":
@@ -129,15 +160,26 @@ class OpenTrashMissionController:
                 elif e.status == "PICKED_IN_TRANSIT":
                     e.status = "GONE"
             self.memory.save()
+            self._save_ledger()
         else:
             self.target_count = max(0, int(target_count))
             self.ledger = {
                 "run_id": self.run_dir.name or datetime.now().strftime("%Y%m%d_%H%M%S"),
+                "status": "running",
+                "pid": os.getpid(),
                 "mode": "quota" if self.target_count > 0 else "clear",
                 "target_count": self.target_count,
                 "collected_count": 0,
                 "remaining_quota": self.target_count if self.target_count > 0 else None,
                 "total_attempts": 0,
+                "started_at": now_iso,
+                "cycle_started_at": now_iso,
+                "finished_at": None,
+                "phase": "PREFLIGHT",
+                "phase_label": "任务启动与准备",
+                "phase_note": "正在初始化开放世界移动抓取状态机…",
+                "phase_started_at": now_iso,
+                "current_target": None,
                 "stop_reason": None,
                 "collected_items": [],
             }
@@ -150,6 +192,31 @@ class OpenTrashMissionController:
         else:
             self.max_attempts = 20
 
+    def _set_phase(
+        self,
+        phase: str,
+        label: str,
+        note: str,
+        *,
+        current_target: str | None = None,
+        new_cycle: bool = False,
+        status: str | None = None,
+    ) -> None:
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        self.ledger["phase"] = str(phase)
+        self.ledger["phase_label"] = str(label)
+        self.ledger["phase_note"] = str(note)
+        self.ledger["phase_started_at"] = now_iso
+        if current_target is not None:
+            self.ledger["current_target"] = current_target
+        if new_cycle:
+            self.ledger["cycle_started_at"] = now_iso
+        if status is not None:
+            self.ledger["status"] = status
+            if status in ("completed", "stopped"):
+                self.ledger["finished_at"] = now_iso
+        self._save_ledger()
+
     def _save_ledger(self) -> None:
         self.ledger["remaining_quota"] = (
             max(0, self.target_count - int(self.ledger["collected_count"]))
@@ -160,12 +227,12 @@ class OpenTrashMissionController:
 
     def _print_progress(self) -> None:
         cnts = self.memory.counts_by_status()
-        target_str = str(self.target_count) if self.target_count > 0 else "ALL"
+        target_str = str(self.target_count) if self.target_count > 0 else "清场"
         print(
-            f"[PROGRESS {self.ledger['collected_count']}/{target_str} | "
-            f"CONFIRMED={cnts.get('CONFIRMED', 0)} | "
-            f"HINT={cnts.get('HINT', 0)} | "
-            f"SKIP={cnts.get('SKIP_TEMP', 0)}]",
+            f"[任务进度 {self.ledger['collected_count']}/{target_str} | "
+            f"已确认={cnts.get('CONFIRMED', 0)} | "
+            f"候选={cnts.get('HINT', 0)} | "
+            f"暂跳过={cnts.get('SKIP_TEMP', 0)}]",
             flush=True,
         )
 
@@ -293,6 +360,8 @@ class OpenTrashMissionController:
     def _finish_with_safe_posture(self, stop_reason: str) -> dict[str, Any]:
         """任务非满额终止（清场早停或达到尝试上限）时，确保 RL 后端安全缓趴并记录显式日志。"""
         self.ledger["stop_reason"] = stop_reason
+        reason_cn = STOP_REASON_CN.get(stop_reason, stop_reason)
+        self._set_phase("STOPPED", "任务已停止", reason_cn, status="stopped")
         backend = str(
             getattr(self.adapter, "motion_backend", getattr(self, "motion_backend", "sport")) or "sport"
         ).strip().lower()
@@ -301,7 +370,7 @@ class OpenTrashMissionController:
                 self.adapter.lie_down()
                 self.ledger["finish_posture"] = "LIE_DOWN_OK"
                 print(
-                    f"[OPEN-TRASH SAFE-FINISH] {stop_reason}: RL 底盘已完成 SitDown 缓趴与 PASSIVE 双重确认。",
+                    f"[安全收工] {reason_cn} ({stop_reason})：RL 底盘已完成缓趴与趴稳双重确认。",
                     flush=True,
                 )
             except Exception as exc:
@@ -309,7 +378,7 @@ class OpenTrashMissionController:
                 self.ledger["finish_posture"] = "LIE_DOWN_FAILED"
                 self.ledger["finish_posture_error"] = err_msg
                 print(
-                    f"[OPEN-TRASH CRITICAL] {stop_reason}: RL 自动缓趴失败 ({err_msg})！"
+                    f"[严重告警] {reason_cn} ({stop_reason})：RL 自动缓趴失败 ({err_msg})！"
                     "请立即使用遥控器 L2+X 缓趴或 L2+B 急停接管！",
                     file=sys.stderr,
                     flush=True,
@@ -327,19 +396,22 @@ class OpenTrashMissionController:
 
             # 若上一轮刚在黄篮前投完且尚未满额，此时才起身温和倒退离开篮沿
             if self._need_backoff_before_next_cycle:
+                self._set_phase("PATROL", "起立离篮准备下一轮", "正在校验机械臂贴背并起立后退离开篮沿…", current_target="", new_cycle=True)
                 self.adapter.stand_up()
                 if self.backoff_after_drop_m > 0.01:
                     self.adapter.back_off_from_basket(self.backoff_after_drop_m)
                 self._need_backoff_before_next_cycle = False
 
+            self._set_phase("PATROL", "巡检搜索目标", "正在巡检区域内搜寻目标物体（碗 / 黄色立方体 / 废纸团 / 西葫芦 / 香蕉）…", current_target="")
             acquired = self._acquire_next_verified_target()
             if acquired is None:
                 return self._finish_with_safe_posture("AREA_CLEAN_EARLY_STOP")
 
             entry, anchor_body_xyz = acquired
+            t_disp = f"{entry.id} · {trash_cn(entry.label)}"
             cycle_t0 = time.monotonic()
             self.ledger["total_attempts"] = int(self.ledger["total_attempts"]) + 1
-            self._save_ledger()
+            self._set_phase("APPROACH", f"视觉对准与靠近 · {t_disp}", f"已锁定 {t_disp}，正在精细对准并走近至 0.35m 抓取位…", current_target=t_disp, new_cycle=True)
 
             # 1) 标记 IN_PROGRESS + 静止刷新锚点 + 激活 3D 实例锁 -> 靠近精停 -> 释放锁
             self.memory.set_status(entry.id, "IN_PROGRESS")
@@ -347,7 +419,7 @@ class OpenTrashMissionController:
             if callable(refresh_fn):
                 anchor_body_xyz = refresh_fn(entry, anchor_body_xyz)
             anchor_r = math.hypot(float(anchor_body_xyz[0]), float(anchor_body_xyz[1]))
-            lock_radius_m = round(max(0.35, min(0.52, 0.25 + 0.15 * anchor_r)), 3)
+            lock_radius_m = round(max(0.35, min(0.55, 0.28 + 0.15 * anchor_r)), 3)
             atomic_write_json(
                 self.lock_file,
                 {
@@ -357,7 +429,7 @@ class OpenTrashMissionController:
                     "anchor_body_xyz": [round(float(v), 4) for v in anchor_body_xyz],
                     "lock_radius_m": lock_radius_m,
                     "allow_reacquire": True,
-                    "reacquire_timeout_s": 1.4,
+                    "reacquire_timeout_s": 0.45,
                     "expose_as_class": "open_target",
                     "updated_at": time.time(),
                 },
@@ -372,6 +444,7 @@ class OpenTrashMissionController:
                 continue
 
             # 2) 趴下 + 板端 auto_geometry 通用抓取
+            self._set_phase("LIE_GRASP", f"卧倒并抓取 · {t_disp}", f"Go2 已到达 {t_disp} 前方，正在缓趴并由 PiPER-L 执行 6-DoF 抓取…", current_target=t_disp)
             self.adapter.lie_down()
             pick = self.adapter.execute_grasp(entry)
             if not pick.success:
@@ -381,14 +454,17 @@ class OpenTrashMissionController:
                     return self._finish_with_safe_posture("ARM_NOT_STOWED_SAFE_STOP")
                 ungraspable = pick.error_code in ("OBJECT_TOO_WIDE", "DEPTH_INSUFFICIENT")
                 self.memory.record_attempt_failure(entry.id, force_skip=ungraspable)
+                self._set_phase("PATROL", "抓取未成 · 恢复起立继续搜索", f"{t_disp} 抓取失败({pick.error_code})，已确认机械臂贴背并起立…", current_target=t_disp)
                 self.adapter.stand_up()
                 continue
 
             # 3) 抓取确认持物 -> 原子置为 PICKED_IN_TRANSIT（严禁提前计件！）
             self.memory.set_status(entry.id, "PICKED_IN_TRANSIT")
+            self._set_phase("RETURN_BASKET", f"起立并携物返篮 · {t_disp}", f"已抓稳 {t_disp} 并贴背，正在起立并携物返回黄篮…", current_target=t_disp)
             self.adapter.stand_up()
 
             # 4) 携物返篮 + 篮前投放（期间持续写入沿途 HINT）
+            self._set_phase("DOCK_BASKET", f"返篮与篮前视觉精停 · {t_disp}", f"正在返回黄色篮子（优先直线快车道+前视深度防撞）并执行篮前投篮…", current_target=t_disp)
             drop_ok = self.adapter.return_and_drop(self.memory)
             if not drop_ok:
                 # 返篮或投放失败：禁止盲目恢复巡检，安全缓趴终止等待核查
@@ -410,19 +486,19 @@ class OpenTrashMissionController:
                     "cycle_duration_s": round(time.monotonic() - cycle_t0, 2),
                 }
             )
-            self._save_ledger()
+            self._set_phase("DROP_IN_BASKET", f"已入篮 ({new_count} 件) · {t_disp}", f"{t_disp} 已成功投入黄篮，机械臂已收回贴背位。", current_target=t_disp)
             self._print_progress()
 
             # 6) 满额优雅收工：跳过后续 back-off，稳稳趴在黄篮前退出
             if self.target_count > 0 and new_count >= self.target_count:
                 self.ledger["stop_reason"] = "TARGET_COUNT_REACHED"
-                self._save_ledger()
+                self._set_phase("COMPLETED", "任务已完成", STOP_REASON_CN["TARGET_COUNT_REACHED"], status="completed")
                 return self.ledger
 
             self._need_backoff_before_next_cycle = True
 
         self.ledger["stop_reason"] = "TARGET_COUNT_REACHED"
-        self._save_ledger()
+        self._set_phase("COMPLETED", "任务已完成", STOP_REASON_CN["TARGET_COUNT_REACHED"], status="completed")
         return self.ledger
 
 
@@ -1386,11 +1462,13 @@ class LiveGo2RobotAdapter:
         self._acquire_avoidance_off()
         try:
             _app_script = INTEGRATION_DIR / ("rl_chassis_actions.py" if self.motion_backend == "rl" else "go2_look_move_object.py")
+            lock_arg = f'--lock-file "{lock_file}" ' if self.motion_backend == "rl" else ""
             res = self._run_ros_bash(
                 f'/usr/bin/python3 "{_app_script}" '
                 f'--mode approach --target-class open_target '
                 f'--fallback-class "{entry.label}" '
                 f'--detector-state-file "{self.detector_state_file}" '
+                f'{lock_arg}'
                 f'--result-file "{res_file}" '
                 f'--mission-yaml "{self.mission_yaml}" '
                 f'--final-body-x 0.350 '
@@ -1410,8 +1488,8 @@ class LiveGo2RobotAdapter:
                     pass
                 tail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()[-8:]
                 print(
-                    f"[APPROACH FAILED] {entry.id}({entry.label}) rc={res.returncode} "
-                    f"log={log_file.name}: {' | '.join(tail)}",
+                    f"[靠近失败] {entry.id}({trash_cn(entry.label)}) rc={res.returncode} "
+                    f"日志={log_file.name}: {' | '.join(tail)}",
                     flush=True,
                 )
             return res.returncode == 0

@@ -425,6 +425,42 @@ def test_tactical_map_and_open_trash_rl_status_fields():
     sh_src = (Path(__file__).resolve().parents[1] / 'run_task_dashboard.sh').read_text(encoding='utf-8')
     assert '--rl' in sh_src and 'cyclonedds_local_lo.xml' in sh_src and 'GO2_RL_LOCAL_DOMAIN_ID:-10' in sh_src
 
-    # 验证前端 HTML 包含新增 RL 与 PiPER 安全联锁徽章
+    # 验证前端 HTML 包含新增 RL 与 PiPER 安全联锁徽章及 6 步中文状态机进度条
     html_src = (Path(__file__).resolve().parents[1] / 'dashboard' / 'index.html').read_text(encoding='utf-8')
     assert 'id="headerRlBadge"' in html_src and 'id="headerArmBadge"' in html_src
+    assert 'id="fsmStepper"' in html_src and '巡检搜索' in html_src and '篮前精停' in html_src
+
+
+def test_human_view_uses_live_open_trash_state_and_running_clock():
+    """验证存在活跃 open_trash 任务时，即使旧三物账本为 stopped，页面仍显示实时中文阶段并持续计时。"""
+    from dashboard_state import human_view
+
+    now = 1_800_000_120.0
+    status = {
+        'mission': {'status': 'stopped', '_mtime': now - 3600.0},
+        'open_trash': {
+            'run_id': 'open_trash_live_test',
+            'status': 'running',
+            'mode': 'quota',
+            'target_count': 3,
+            'collected_count': 1,
+            'total_attempts': 2,
+            'started_at': '2026-12-26T21:50:00',
+            'cycle_started_at': '2026-12-26T21:51:00',
+            'phase': 'APPROACH',
+            'phase_label': '视觉对准与靠近 · T02 · 废纸团',
+            'phase_note': '已锁定废纸团，正在走近至 0.35m 抓取位…',
+            'phase_started_at': '2026-12-26T21:51:10',
+            'current_target': 'T02 · 废纸团',
+            'updated_at': now - 0.5,
+        },
+        'perception': {'fresh': False},
+        'piper_arm': {'connected': True, 'folded_carry': True, 'all_enabled': True, 'gripper_width_mm': 95.0, 'max_carry_delta_deg': 0.1},
+    }
+    view = human_view(status, now)
+    assert view['stage'] == '视觉对准与靠近 · T02 · 废纸团'
+    assert view['phase_code'] == 'APPROACH'
+    assert view['timer_running'] is True
+    assert view['target'] == 'T02 · 废纸团'
+    assert view['completed'] == 1
+    assert view['total_elapsed_s'] > 0 and view['stage_elapsed_s'] > 0

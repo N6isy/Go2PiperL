@@ -23,7 +23,10 @@ from integration.open_trash.front_yoloe_detector import ApproachLockFilter  # no
 class TestOpenVocabAndApproachLock(unittest.TestCase):
     def test_prompts_yaml_valid_and_no_abstract_words(self) -> None:
         cfg = load_open_trash_config(DEFAULT_PROMPTS_YAML)
-        self.assertGreaterEqual(len(cfg["positive_prompts"]), 8)
+        self.assertEqual(
+            set(cfg["positive_prompts"]),
+            {"bowl", "yellow cube", "crumpled paper ball", "zucchini", "banana"},
+        )
         self.assertIn("shoe", cfg["negative_prompts"])
         self.assertIn("power cable", cfg["negative_prompts"])
 

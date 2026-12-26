@@ -340,13 +340,40 @@ class Feeds:
                     entries = list((json.loads(mem_path.read_text(encoding='utf-8')) or {}).get('entries') or [])
                 except Exception:
                     entries = []
+            status_val = str(ledger.get('status') or '').strip().lower()
+            if not status_val:
+                stop_r = ledger.get('stop_reason')
+                if stop_r == 'TARGET_COUNT_REACHED':
+                    status_val = 'completed'
+                elif stop_r:
+                    status_val = 'stopped'
+                else:
+                    status_val = 'running'
+            pid = ledger.get('pid')
+            if status_val == 'running' and isinstance(pid, int) and pid > 1:
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    status_val = 'stopped'
+                    if not ledger.get('stop_reason'):
+                        ledger['stop_reason'] = 'PROCESS_EXITED'
             return {
                 'run_id': ledger.get('run_id') or run_dir.name,
+                'status': status_val,
+                'pid': pid,
                 'mode': ledger.get('mode', 'quota'),
                 'target_count': int(ledger.get('target_count', 0) or 0),
                 'collected_count': int(ledger.get('collected_count', 0) or 0),
                 'remaining_quota': ledger.get('remaining_quota'),
                 'total_attempts': int(ledger.get('total_attempts', 0) or 0),
+                'started_at': ledger.get('started_at'),
+                'cycle_started_at': ledger.get('cycle_started_at'),
+                'finished_at': ledger.get('finished_at'),
+                'phase': ledger.get('phase'),
+                'phase_label': ledger.get('phase_label'),
+                'phase_note': ledger.get('phase_note'),
+                'phase_started_at': ledger.get('phase_started_at'),
+                'current_target': ledger.get('current_target'),
                 'stop_reason': ledger.get('stop_reason'),
                 'collected_items': list(ledger.get('collected_items') or []),
                 'memory_entries': entries,
@@ -430,7 +457,8 @@ class Feeds:
                           and not self.errors.get('front'))}
             now = time.time()
             view = human_view(result, now)
-            key = (mission or {}).get('started_at')
+            use_ot = bool(open_trash and (not mission or float(open_trash.get('updated_at') or 0) >= float((mission or {}).get('_mtime') or 0)))
+            key = (open_trash.get('run_id') if use_ot else (mission or {}).get('started_at'))
             if key != self.mission_key:
                 self.timeline, self.stage = [], None
                 self.mission_key = key
@@ -439,7 +467,8 @@ class Feeds:
                     self.timeline.append({'label': self.stage, 'duration_s': max(0, now-self.stage_at), 'active': False})
                     self.timeline = self.timeline[-40:]
                 self.stage, self.stage_at = view['stage'], now
-            view['stage_elapsed_s'] = max(0, now-self.stage_at) if view['timer_running'] else 0
+            if not view.get('stage_elapsed_s'):
+                view['stage_elapsed_s'] = max(0, now-self.stage_at) if view['timer_running'] else 0
             result['view'] = view
             result['timeline'] = self.timeline + ([{'label': self.stage,
                 'duration_s': view['stage_elapsed_s'], 'active': True}] if view['timer_running'] else [])

@@ -222,6 +222,31 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
         finally:
             sys.argv = old_argv
 
+    def test_spatial_sliding_window_survives_single_frame_drop_and_label_jitter(self) -> None:
+        from integration.patrol_waypoint_runner import update_spatial_detection_window
+
+        win: list[list[dict]] = []
+        # 帧 1 检出废纸团
+        h1 = update_spatial_detection_window(
+            win,
+            [{"class_name": "crumpled paper ball", "body_x": 0.95, "body_y": 0.05, "confidence": 0.42, "map_xy": [1.50, 0.90]}],
+            window_size=3,
+            min_hits=2,
+        )
+        self.assertEqual(h1, [])
+        # 帧 2 移动模糊单帧漏检
+        h2 = update_spatial_detection_window(win, [], window_size=3, min_hits=2)
+        self.assertEqual(h2, [])
+        # 帧 3 同一 3D 位置再次检出，滑窗应立即命中不丢检
+        h3 = update_spatial_detection_window(
+            win,
+            [{"class_name": "crumpled paper ball", "body_x": 0.85, "body_y": 0.04, "confidence": 0.36, "map_xy": [1.56, 0.93]}],
+            window_size=3,
+            min_hits=2,
+        )
+        self.assertEqual(len(h3), 1)
+        self.assertEqual(h3[0]["class_name"], "crumpled paper ball")
+
 
 if __name__ == "__main__":
     unittest.main()

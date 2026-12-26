@@ -5,7 +5,7 @@ const displayedFrames={};
 function imageIsFresh(name){const f=displayedFrames[name];return !!f&&f.available&&(performance.now()-f.when)/1000+f.age<2;}
 const duration=s=>{s=Math.max(0,Math.floor(s||0));let h=Math.floor(s/3600),m=Math.floor(s%3600/60),sec=s%60;return(h?h.toString().padStart(2,'0')+':':'')+m.toString().padStart(2,'0')+':'+sec.toString().padStart(2,'0')};
 const number=(n,suffix='',digits=2)=>Number.isFinite(n)?n.toFixed(digits)+suffix:'—';
-function feed(name){let age=status[name+'_age_s'],fps=status[name+'_fps']||0;let tag=$(name+'Age');const live=imageIsFresh(name);const ended=status.mission&&['stopped','complete','completed'].includes(status.mission.status);const empty=$(name+'Empty');if(empty)empty.hidden=live;tag.className='feed-tag '+(live?'live':'stale');tag.textContent=live?'实时 · '+fps.toFixed(1)+' 帧/秒':ended&&name==='front'?'任务已结束 · 当前无新画面':age!==null&&age<2?'正在恢复画面连接':age===null?'未收到数据':'画面中断 · '+age.toFixed(1)+' 秒';}
+function feed(name){let age=status[name+'_age_s'],fps=status[name+'_fps']||0;let tag=$(name+'Age');const live=imageIsFresh(name);const ot=status.open_trash||null;const useOt=!!(ot&&(!status.mission||(ot.updated_at||0)>=(status.mission._mtime||0)));const ended=useOt?['stopped','completed','complete'].includes(ot.status):(status.mission&&['stopped','complete','completed'].includes(status.mission.status));const empty=$(name+'Empty');if(empty)empty.hidden=live;tag.className='feed-tag '+(live?'live':'stale');tag.textContent=live?'实时 · '+fps.toFixed(1)+' 帧/秒':ended&&name==='front'?'任务已结束 · 当前无新画面':age!==null&&age<2?'正在恢复画面连接':age===null?'未收到数据':'画面中断 · '+age.toFixed(1)+' 秒';}
 
 function renderThermal(t){
   const fresh=!!(t&&t.fresh&&t.available);
@@ -92,31 +92,59 @@ function renderThermal(t){
 }
 
 const OPEN_TRASH_LABELS={
-  'crumpled paper ball':'废纸团','paper ball':'废纸团','tissue':'纸巾','paper':'纸片',
-  'yellow cube':'黄色方块','yellow_cube':'黄色方块','cube':'方块',
-  'bowl':'碗','zucchini':'西葫芦','banana':'香蕉','bottle':'塑料瓶','cup':'水杯','can':'易拉罐'
+  'crumpled paper ball':'废纸团','crumpled_paper_ball':'废纸团','paper ball':'废纸团',
+  'yellow cube':'黄色立方体','yellow_cube':'黄色立方体','cube':'黄色立方体',
+  'bowl':'碗','zucchini':'西葫芦','banana':'香蕉','open_target':'当前锁定目标'
 };
+const RL_FSM_CN={
+  'PASSIVE':'趴卧待命','STAND_UP':'正在缓起','RL_ACTIVE':'行走控制中',
+  'SIT_DOWN':'正在缓趴','ESTOP':'急停锁止','UNKNOWN':'未知状态'
+};
+const FSM_ORDER=['PATROL','APPROACH','LIE_GRASP','RETURN_BASKET','DOCK_BASKET','DROP_IN_BASKET'];
 function formatTrashName(raw){
   const k=String(raw||'').trim().toLowerCase();
-  return OPEN_TRASH_LABELS[k]||(raw||'未知垃圾');
+  return OPEN_TRASH_LABELS[k]||(raw||'目标物体');
+}
+function renderFsmStepper(v,ot){
+  const wrap=$('fsmStepper');
+  if(!wrap||typeof wrap.querySelectorAll!=='function')return;
+  const code=String((v&&v.phase_code)||'').toUpperCase();
+  const isDone=code==='COMPLETED'||(ot&&['completed','complete'].includes(ot.status));
+  const isStopped=code==='STOPPED'||(ot&&ot.status==='stopped');
+  const activeIdx=FSM_ORDER.indexOf(code);
+  for(const el of wrap.querySelectorAll('.fsm-step')){
+    const p=el.getAttribute('data-phase')||'';
+    const idx=FSM_ORDER.indexOf(p);
+    let cls='fsm-step';
+    if(isDone){
+      cls+=' done';
+    }else if(isStopped){
+      cls+=(idx===0?' stopped':'');
+    }else if(activeIdx>=0){
+      if(idx<activeIdx)cls+=' done';
+      else if(idx===activeIdx)cls+=' active';
+    }
+    el.className=cls;
+  }
 }
 function renderSafetyBadges(s){
   const rl=s.rl_bridge||{};
   const hRl=$('headerRlBadge');
+  const fsmCn=RL_FSM_CN[String(rl.fsm_name||'').toUpperCase()]||(rl.fsm_name||'待机');
   if(hRl){
     if(rl.fresh){
       const tilt=Number.isFinite(rl.tilt_deg)?rl.tilt_deg:null;
       const pv=Number.isFinite(rl.power_v)?rl.power_v:null;
       const fsm=rl.fsm_name||'RL';
-      const cls=(tilt!==null&&tilt>=24)?'danger':(tilt!==null&&tilt>=15)?'warn':(fsm==='RL_ACTIVE'?'good':'neutral');
+      const cls=(tilt!==null&&tilt>=24)||fsm==='ESTOP'?'danger':(tilt!==null&&tilt>=15)?'warn':(fsm==='RL_ACTIVE'?'good':'neutral');
       hRl.className='badge '+cls;
-      hRl.textContent='RL '+fsm+(tilt!==null?' · 倾角 '+tilt.toFixed(1)+'°':'')+(pv!==null?' · '+pv.toFixed(1)+'V':'');
+      hRl.textContent='底盘 '+fsmCn+(tilt!==null?' · 倾角 '+tilt.toFixed(1)+'°':'')+(pv!==null?' · '+pv.toFixed(1)+'V':'');
     }else if(rl.available){
       hRl.className='badge warn';
-      hRl.textContent='RL 遥测延迟';
+      hRl.textContent='底盘遥测延迟';
     }else{
       hRl.className='badge neutral';
-      hRl.textContent='RL 未启动';
+      hRl.textContent='底盘未连接';
     }
   }
   const pArm=s.piper_arm||{};
@@ -125,14 +153,14 @@ function renderSafetyBadges(s){
     if(pArm.connected){
       if(pArm.folded_carry){
         hArm.className='badge good';
-        hArm.textContent='PiPER 贴背安全';
+        hArm.textContent='机械臂贴背安全';
       }else{
         hArm.className='badge warn';
-        hArm.textContent='PiPER 展开作业中';
+        hArm.textContent='机械臂展开作业中';
       }
     }else{
       hArm.className='badge neutral';
-      hArm.textContent='PiPER 未连接';
+      hArm.textContent='机械臂未连接';
     }
   }
   // RL 隔离域下如 /lowstate 暂未送达，则用新鲜 RL UDP 遥测补齐顶栏温度/电量/姿态展示
@@ -151,9 +179,9 @@ function renderSafetyBadges(s){
     }
     if($('go2MaxTemp')&&temp!==null)$('go2MaxTemp').textContent=temp+'°C';
     if($('go2Battery')&&soc!==null)$('go2Battery').textContent=soc+'%';
-    if($('go2SportMode'))$('go2SportMode').textContent=(rl.fsm_name||'RL')+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
+    if($('go2SportMode'))$('go2SportMode').textContent=fsmCn+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
   }else if(rl.fresh&&$('go2SportMode')){
-    $('go2SportMode').textContent=(rl.fsm_name||'RL')+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
+    $('go2SportMode').textContent=fsmCn+(Number.isFinite(rl.tilt_deg)?' · 倾角 '+rl.tilt_deg.toFixed(1)+'°':'');
   }
 }
 
@@ -184,7 +212,8 @@ if(jStrip){
 }
 renderThermal(s.go2_thermal);
 renderSafetyBadges(s);
-$('visualMode').textContent=v.stage;$('targetPill').textContent='本轮任务：'+v.target;
+renderFsmStepper(v,useOpenTrash?ot:null);
+$('visualMode').textContent=v.stage;$('targetPill').textContent='当前目标：'+v.target;
 for(let name of ['front','wrist','map'])feed(name);
 $('connection').textContent='监看已连接';$('connection').style.color='var(--accent)';
 const classesTitle=$('classesTitle');
@@ -228,7 +257,7 @@ let key=JSON.stringify(s.timeline||[]);if(key!==stageHistory){stageHistory=key;l
 function drawBoxes(){let canvas=$('boxes'),video=$('frontVideo'),img=$('front'),ctx=canvas.getContext('2d');let ratio=window.devicePixelRatio||1,w=video.clientWidth,h=video.clientHeight;canvas.width=w*ratio;canvas.height=h*ratio;ctx.scale(ratio,ratio);ctx.clearRect(0,0,w,h);let p=boxState&&boxState.data;
 if(!p||!p.fresh||!imageIsFresh('front')||performance.now()-boxState.when>1500)return;
 let iw=img.naturalWidth||p.width,ih=img.naturalHeight||p.height,scale=Math.min(w/iw,h/ih),ox=(w-iw*scale)/2,oy=(h-ih*scale)/2;
-for(let d of boxState.labels||[]){let box=d.bbox_xyxy;if(!box||box.length!==4)continue;let[x1,y1,x2,y2]=box;ctx.strokeStyle=d.accepted?'#10b981':'#f59e0b';ctx.lineWidth=2.5;ctx.strokeRect(ox+x1*scale,oy+y1*scale,(x2-x1)*scale,(y2-y1)*scale);let label=d.label+' '+(d.confidence*100).toFixed(0)+'% · '+number(d.distance_m,'m');ctx.font='600 12px system-ui';let tw=ctx.measureText(label).width+16,tx=Math.max(2,Math.min(w-tw-2,ox+x1*scale)),ty=Math.max(46,oy+y1*scale-24);ctx.fillStyle='rgba(255,255,255,0.94)';ctx.fillRect(tx,ty,tw,22);ctx.strokeRect(tx,ty,tw,22);ctx.fillStyle=d.accepted?'#047857':'#b45309';ctx.fillText(label,tx+8,ty+15);}}
+for(let d of boxState.labels||[]){let box=d.bbox_xyxy;if(!box||box.length!==4)continue;let[x1,y1,x2,y2]=box;if(typeof ctx.setLineDash==='function')ctx.setLineDash(d.accepted?[]:[6,4]);ctx.strokeStyle=d.accepted?'#10b981':'#f59e0b';ctx.lineWidth=d.accepted?2.5:2;ctx.strokeRect(ox+x1*scale,oy+y1*scale,(x2-x1)*scale,(y2-y1)*scale);if(typeof ctx.setLineDash==='function')ctx.setLineDash([]);let extra=d.accepted?number(d.distance_m,'m'):(d.reject_reason||'已过滤');let label=d.label+' '+(d.confidence*100).toFixed(0)+'% · '+extra;ctx.font='600 12px system-ui';let tw=ctx.measureText(label).width+16,tx=Math.max(2,Math.min(w-tw-2,ox+x1*scale)),ty=Math.max(46,oy+y1*scale-24);ctx.fillStyle='rgba(255,255,255,0.94)';ctx.fillRect(tx,ty,tw,22);ctx.strokeRect(tx,ty,tw,22);ctx.fillStyle=d.accepted?'#047857':'#b45309';ctx.fillText(label,tx+8,ty+15);}}
 async function poll(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1500);try{let response=await fetch('/api/status',{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('页面服务不可用');render(await response.json());}catch(e){$('connection').textContent='页面连接中断';$('connection').style.color='var(--warning)';}finally{clearTimeout(timer);setTimeout(poll,350);}}
 function clocks(){let v=status&&status.view;if(v){let extra=v.timer_running?Math.min(2,Math.max(0,(performance.now()-received)/1000)):0;$('total').textContent=duration(v.total_elapsed_s+extra);$('roundTime').textContent=duration(v.round_elapsed_s+extra);$('stageTime').textContent=duration(v.stage_elapsed_s+extra);for(let name of ['front','wrist','map'])feed(name);}if(boxState&&performance.now()-boxState.when>1500)drawBoxes();$('clock').textContent=new Date().toLocaleTimeString('zh-CN');}
 $('mapFocus').addEventListener('click',()=>{const button=$('mapFocus'),focused=button.getAttribute('aria-pressed')!=='true';button.setAttribute('aria-pressed',String(focused));button.textContent=focused?'收起地图':'展开地图';$('workspace').className=focused?'workspace map-focused':'workspace';drawBoxes();});

@@ -402,6 +402,95 @@ def plan_direct_basket_approach(
     }
 
 
+def transform_body_point_after_motion(
+    body_x_m: float,
+    body_y_m: float,
+    *,
+    delta_forward_m: float = 0.0,
+    delta_yaw_deg: float = 0.0,
+) -> tuple[float, float]:
+    """根据机器人实际执行的前进/转向位移，将旧机体坐标点同步变换到新机身坐标系（+x前/+y左/+yaw左转）。"""
+    dx = float(body_x_m) - float(delta_forward_m)
+    dy = float(body_y_m)
+    th = math.radians(float(delta_yaw_deg))
+    c, s = math.cos(th), math.sin(th)
+    nx = dx * c + dy * s
+    ny = -dx * s + dy * c
+    return float(nx), float(ny)
+
+
+def sync_approach_lock_file(
+    lock_file: Path | None,
+    *,
+    delta_forward_m: float = 0.0,
+    delta_yaw_deg: float = 0.0,
+) -> tuple[float, float] | None:
+    """在靠近阶段每次转向/前进后同步更新 approach_lock.json 锚点，彻底避免转正后被旧锚点半径误滤成 NONE。"""
+    if lock_file is None or not Path(lock_file).is_file():
+        return None
+    try:
+        doc = json.loads(Path(lock_file).read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not doc.get("active"):
+            return None
+        xyz = doc.get("anchor_body_xyz")
+        if not isinstance(xyz, list) or len(xyz) < 2:
+            return None
+        nx, ny = transform_body_point_after_motion(
+            float(xyz[0]),
+            float(xyz[1]),
+            delta_forward_m=delta_forward_m,
+            delta_yaw_deg=delta_yaw_deg,
+        )
+        nz = float(xyz[2]) if len(xyz) >= 3 else 0.04
+        doc["anchor_body_xyz"] = [round(nx, 4), round(ny, 4), round(nz, 4)]
+        doc["updated_at"] = time.time()
+        atomic_write_json(Path(lock_file), doc)
+        return nx, ny
+    except Exception:
+        return None
+
+
+def compute_front_roi_min_depth_m(depth_m: np.ndarray | None) -> float | None:
+    """计算前视 RGB-D 画面中下前向防撞区近端深度（10% 分位数，专门防低矮黄篮与地面障碍碰撞）。"""
+    if depth_m is None or not hasattr(depth_m, "shape") or len(depth_m.shape) < 2:
+        return None
+    h, w = int(depth_m.shape[0]), int(depth_m.shape[1])
+    if h < 16 or w < 16:
+        return None
+    roi = depth_m[int(h * 0.42) : int(h * 0.88), int(w * 0.28) : int(w * 0.72)]
+    valid = roi[np.isfinite(roi) & (roi >= 0.15) & (roi <= 3.50)]
+    if valid.size < 40:
+        return None
+    return float(np.percentile(valid, 10))
+
+
+def should_abort_direct_return_drive(
+    *,
+    dist_basket_map_m: float,
+    lidar_min_m: float | None,
+    basket_near_depth_m: float | None,
+    front_roi_depth_m: float | None,
+    basket_handoff_depth_m: float = 0.78,
+    roi_hard_stop_depth_m: float = 0.48,
+    map_early_stop_m: float = 1.05,
+    lidar_obstacle_m: float = 0.42,
+) -> tuple[str, str]:
+    """判定直线返篮前推期间是否提前刹车。返回 (action, reason)：'' | 'DOCK_HANDOFF' | 'FALLBACK_NAV2'。"""
+    if basket_near_depth_m is not None and float(basket_near_depth_m) <= float(basket_handoff_depth_m):
+        return "DOCK_HANDOFF", f"前视识别到黄篮近沿 {basket_near_depth_m:.2f}m <= {basket_handoff_depth_m:.2f}m，提前切入视觉精停"
+    if front_roi_depth_m is not None and float(front_roi_depth_m) <= float(roi_hard_stop_depth_m):
+        if float(dist_basket_map_m) <= 1.35:
+            return "DOCK_HANDOFF", f"前视近端深度 {front_roi_depth_m:.2f}m <= {roi_hard_stop_depth_m:.2f}m，篮前急停转视觉精停"
+        return "FALLBACK_NAV2", f"前视深度检测到低矮前障 {front_roi_depth_m:.2f}m <= {roi_hard_stop_depth_m:.2f}m，转 Nav2 绕障"
+    if lidar_min_m is not None and float(lidar_min_m) <= float(lidar_obstacle_m):
+        if float(dist_basket_map_m) <= 1.15:
+            return "DOCK_HANDOFF", f"近篮区激光距 {lidar_min_m:.2f}m <= {lidar_obstacle_m:.2f}m，提前转视觉精停"
+        return "FALLBACK_NAV2", f"前向激光检测到障碍 {lidar_min_m:.2f}m <= {lidar_obstacle_m:.2f}m，转 Nav2 绕障"
+    if float(dist_basket_map_m) <= float(map_early_stop_m):
+        return "DOCK_HANDOFF", f"已抵达篮前安全外圈 ({dist_basket_map_m:.2f}m <= {map_early_stop_m:.2f}m)，转视觉精停"
+    return "", ""
+
+
 def basket_observation_to_measurement(obs: Any) -> TargetMeasurement:
     """将 BasketObservation 精确转换为 TargetMeasurement（按 bbox+mask 计算 fills_lateral）。"""
     x1, y1, x2, y2 = (int(v) for v in obs.bbox_xyxy)
@@ -1023,20 +1112,20 @@ def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
         pose,
         (zone.center_x_m, zone.center_y_m),
         occ_map,
-        staging_standoff_m=0.85,
-        direct_dock_radius_m=1.05,
+        staging_standoff_m=1.15,
+        direct_dock_radius_m=1.25,
         min_clearance_m=0.34,
     )
     print(
-        f"[RL DIRECT-RETURN PLAN] pose=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}deg) "
-        f"basket=({zone.center_x_m:.2f},{zone.center_y_m:.2f}) -> mode={plan['mode']} "
-        f"turn={plan['turn_deg']:+.1f}deg drive={plan['drive_m']:.2f}m ({plan['reason']})",
+        f"[RL 直线返篮] 当前位姿=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}°) "
+        f"黄篮=({zone.center_x_m:.2f},{zone.center_y_m:.2f}) -> 策略={plan['mode']} "
+        f"先转向={plan['turn_deg']:+.1f}° 再直行={plan['drive_m']:.2f}m ({plan['reason']})",
         flush=True,
     )
     if not plan["feasible"]:
         return 20
 
-    # 1) 一步原地转向正对篮心（若 > 120° 分两段，避免单步过长，确保一次对正 <= 8°）
+    # 1) 一步原地转向正对篮心（若 > 120° 分两段，确保一次对正 <= 8°）
     for turn_round in range(1, 3):
         cur_p = node.wait_xyyaw("map", timeout_s=3.0)
         if cur_p is None:
@@ -1046,40 +1135,106 @@ def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
         if abs(err_deg) <= 8.0:
             break
         ok_t, msg_t = node.execute_turn_deg(clamp(err_deg, -135.0, 135.0))
-        print(f"[RL DIRECT-RETURN TURN {turn_round}] {msg_t}", flush=True)
+        print(f"[RL 直线返篮-转向 {turn_round}] {msg_t}", flush=True)
         if not ok_t:
             return 4
 
-    # 2) 若需直行超过 0.15m，一口气航向锁直线走到篮前前置点，途中持续监听 /scan 前向动态避障
+    # 2) 若需直行超过 0.15m，全程开启前视 RGB-D 黄篮/深度防撞 + 2D 激光三保险，绝不蒙眼盲冲！
     if plan["mode"] == "TURN_AND_DRIVE" and float(plan["drive_m"]) > 0.15:
-        lidar_blocked = [False]
+        from basket_rgbd_detector import YellowBasketDetector
+        from network_rgbd_source import TcpRgbdSource
+        import threading
 
-        def _dynamic_obstacle_abort() -> str:
+        abort_action = [""]
+        abort_reason = [""]
+        rgbd_lock = threading.Lock()
+        rgbd_stop = threading.Event()
+        rgbd_state: dict[str, Any] = {"ts": 0.0, "basket_near_m": None, "roi_min_m": None}
+        drive_detector = YellowBasketDetector()
+        drive_cam = TcpRgbdSource(
+            host=str(args.host),
+            port=int(args.port),
+            timeout_s=float(args.timeout),
+            allow_relay=True,
+        )
+
+        def _drive_rgbd_watch() -> None:
+            try:
+                drive_cam.start()
+                while not rgbd_stop.is_set():
+                    try:
+                        frame = drive_cam.read()
+                    except Exception:
+                        time.sleep(0.05)
+                        continue
+                    roi_d = compute_front_roi_min_depth_m(frame.aligned_depth_m)
+                    obs = drive_detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
+                    b_near = (
+                        float(obs.near_depth_m)
+                        if (obs is not None and not getattr(obs, "narrow_side_fragment", False))
+                        else None
+                    )
+                    with rgbd_lock:
+                        rgbd_state["ts"] = time.monotonic()
+                        rgbd_state["basket_near_m"] = b_near
+                        rgbd_state["roi_min_m"] = roi_d
+            except Exception:
+                pass
+            finally:
+                try:
+                    drive_cam.stop()
+                except Exception:
+                    pass
+
+        rgbd_thread = threading.Thread(target=_drive_rgbd_watch, daemon=True)
+        rgbd_thread.start()
+        # 给相机 0.35s 首帧预热，避免首步盲走
+        time.sleep(0.35)
+
+        def _tri_guard_abort() -> str:
             d_front = node.front_lidar_min_m(max_age_s=0.8)
             cur_p2 = node.lookup_xyyaw("map")
             dist_b = math.hypot(zone.center_x_m - cur_p2[0], zone.center_y_m - cur_p2[1]) if cur_p2 else 9.9
-            # 距篮心 > 0.95m 时的前向障碍（<=0.42m）一定是中途障碍物，立即停步转 Nav2 绕障
-            if d_front is not None and d_front <= 0.42 and dist_b > 0.95:
-                lidar_blocked[0] = True
-                return f"dynamic_front_obstacle={d_front:.2f}m"
-            # 已逼近篮前近区（dist_b <= 0.78m）提前收脚交由视觉精停
-            if dist_b <= 0.78:
-                return f"entered_basket_zone(dist={dist_b:.2f}m)"
+            with rgbd_lock:
+                fresh = (time.monotonic() - float(rgbd_state["ts"])) <= 0.9
+                b_near = rgbd_state["basket_near_m"] if fresh else None
+                roi_d = rgbd_state["roi_min_m"] if fresh else None
+            act, reason = should_abort_direct_return_drive(
+                dist_basket_map_m=dist_b,
+                lidar_min_m=d_front,
+                basket_near_depth_m=b_near,
+                front_roi_depth_m=roi_d,
+            )
+            if act:
+                abort_action[0] = act
+                abort_reason[0] = reason
+                return reason
             return ""
 
-        ok_f, msg_f = node.execute_forward_m(
-            float(plan["drive_m"]),
-            timeout_s=max(15.0, float(plan["drive_m"]) / 0.14 + 6.0),
-            abort_fn=_dynamic_obstacle_abort,
-        )
-        print(f"[RL DIRECT-RETURN DRIVE] ok={ok_f} ({msg_f})", flush=True)
+        try:
+            ok_f, msg_f = node.execute_forward_m(
+                float(plan["drive_m"]),
+                timeout_s=max(15.0, float(plan["drive_m"]) / 0.14 + 6.0),
+                abort_fn=_tri_guard_abort,
+            )
+        finally:
+            rgbd_stop.set()
+            try:
+                drive_cam.stop()
+            except Exception:
+                pass
+            rgbd_thread.join(timeout=1.5)
+
+        print(f"[RL 直线返篮-直行] ok={ok_f} ({msg_f})", flush=True)
         if not ok_f:
             return 4
-        if lidar_blocked[0]:
-            print("[RL DIRECT-RETURN] 直行途中检测到动态前障，安全交回 Nav2 绕障 (code=20)", flush=True)
+        if abort_action[0] == "FALLBACK_NAV2":
+            print(f"[RL 直线返篮] {abort_reason[0]}，安全交回 Nav2 绕障 (code=20)", flush=True)
             return 20
+        if abort_action[0] == "DOCK_HANDOFF":
+            print(f"[RL 直线返篮] {abort_reason[0]}", flush=True)
 
-    # 3) 已直达篮前（且车头基本正对），无缝进入视觉精停收口（1~2 步到位）
+    # 3) 已安全抵达篮前，无缝进入视觉精停收口
     return _run_dock_basket(node, args)
 
 
@@ -1099,6 +1254,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--target-class", default="open_target")
     p.add_argument("--fallback-class", default="", help="当锁过滤未命中 target-class 时的安全回退类别名（仍受 map 黄篮/边界门禁约束）")
     p.add_argument("--detector-state-file", type=Path, default=None)
+    p.add_argument("--lock-file", type=Path, default=None, help="approach_lock.json 路径，用于在每次转向/前进后同步更新锚点")
     p.add_argument("--result-file", type=Path, default=None)
     p.add_argument("--mission-yaml", type=Path, default=DEFAULT_MISSION_YAML)
     p.add_argument("--final-body-x", type=float, default=0.300)
@@ -1245,23 +1401,24 @@ def main() -> int:
                         near_backed = True
                     elif action.kind == "SEARCH":
                         miss_streak += 1
+                act_cn = {"TURN": "原地转向", "SEARCH": "扇扫搜寻", "FORWARD": "直线前进", "REVERSE": "温和后退", "DONE": "已到位准备收口"}.get(action.kind, action.kind)
                 print(
-                    f"[RL APPROACH {r_idx}/{cfg.max_rounds}] "
+                    f"[RL 靠近 {r_idx}/{cfg.max_rounds}] "
                     + (
-                        f"bx={meas.body_x_m:.3f}m by={meas.body_y_m:+.3f}m brg={meas.bearing_deg:+.1f}deg"
+                        f"前={meas.body_x_m:.3f}m 左={meas.body_y_m:+.3f}m 偏角={meas.bearing_deg:+.1f}°"
                         if meas
-                        else "target=NONE"
+                        else "未检出目标"
                     )
-                    + f" -> {action.kind}({action.value:+.3f}) ({action.reason})",
+                    + f" -> {act_cn}({action.value:+.3f}) ({action.reason})",
                     flush=True,
                 )
                 if action.kind == "DONE":
                     assert meas is not None
                     final_adv = compute_object_final_advance_m(meas.body_x_m, cfg)
                     if final_adv > 0.005:
-                        print(f"[RL APPROACH FINAL ADVANCE] +{final_adv:.3f}m", flush=True)
+                        print(f"[RL 靠近-终段微进] +{final_adv:.3f}m", flush=True)
                         ok_f, msg_f = node.execute_forward_m(final_adv, timeout_s=15.0)
-                        print(f"[RL APPROACH FINAL RESULT] ok={ok_f} ({msg_f})", flush=True)
+                        print(f"[RL 靠近-终段结果] ok={ok_f} ({msg_f})", flush=True)
                         if not ok_f:
                             return 4
                     if args.result_file:
@@ -1276,16 +1433,37 @@ def main() -> int:
                             },
                         )
                     return 0
+                import re as _re_app
                 if action.kind == "TURN" or action.kind == "SEARCH":
                     ok, msg = node.execute_turn_deg(action.value)
+                    if ok:
+                        m_y = _re_app.search(r"actual=([+-]?[0-9.]+)", str(msg))
+                        actual_yaw = float(m_y.group(1)) if m_y else float(action.value)
+                        new_xy = sync_approach_lock_file(args.lock_file, delta_yaw_deg=actual_yaw)
+                        if hint_bx is not None and hint_by is not None:
+                            hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_yaw_deg=actual_yaw)
+                        if new_xy is not None:
+                            print(f"[RL 靠近-锚点同步] 转向 {actual_yaw:+.1f}° -> 新锚点(前={new_xy[0]:.2f}m, 左={new_xy[1]:+.2f}m)", flush=True)
                 elif action.kind == "FORWARD":
                     ok, msg = node.execute_forward_m(action.value)
+                    if ok:
+                        m_f = _re_app.search(r"actual=([+-]?[0-9.]+)", str(msg))
+                        actual_fwd = float(m_f.group(1)) if m_f else float(action.value)
+                        sync_approach_lock_file(args.lock_file, delta_forward_m=actual_fwd)
+                        if hint_bx is not None and hint_by is not None:
+                            hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=actual_fwd)
                 elif action.kind == "REVERSE":
                     near_backed = True
                     ok, msg = node.execute_reverse_m(action.value)
+                    if ok:
+                        m_r = _re_app.search(r"actual=([+-]?[0-9.]+)", str(msg))
+                        actual_rev = float(m_r.group(1)) if m_r else float(action.value)
+                        sync_approach_lock_file(args.lock_file, delta_forward_m=-actual_rev)
+                        if hint_bx is not None and hint_by is not None:
+                            hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=-actual_rev)
                 else:
                     return 4
-                print(f"[RL APPROACH EXEC] ok={ok} ({msg})", flush=True)
+                print(f"[RL 靠近-执行] ok={ok} ({msg})", flush=True)
                 if not ok:
                     return 4
             return 4

@@ -288,6 +288,62 @@ def compute_infield_sector_scan(
     return round(d_to_max, 2), round(span_deg + 5.0, 1), -1
 
 
+def update_spatial_detection_window(
+    window: list[list[dict[str, Any]]],
+    current_records: list[dict[str, Any]],
+    *,
+    window_size: int = 3,
+    min_hits: int = 2,
+    spatial_radius_m: float = 0.32,
+) -> list[dict[str, Any]]:
+    """巡检 3 帧空间滑窗聚合法：同一 3D 位置在最近 window_size 帧内出现 >= min_hits 次即判定有效命中。
+
+    彻底解决行走抖动单帧漏检或开放词汇近义词微跳导致累计清零、“视而不见”的问题。
+    """
+    window.append(list(current_records))
+    max_len = max(1, int(window_size))
+    if len(window) > max_len:
+        del window[:-max_len]
+
+    ready: list[dict[str, Any]] = []
+    need = max(1, int(min_hits))
+    for cur in current_records:
+        cur_xy = cur.get("map_xy")
+        matched_frames = 0
+        best_label = str(cur.get("class_name", ""))
+        best_conf = float(cur.get("confidence", 0.0))
+        for frame_recs in window:
+            frame_hit = False
+            for prev in frame_recs:
+                prev_xy = prev.get("map_xy")
+                if (
+                    isinstance(cur_xy, list)
+                    and len(cur_xy) >= 2
+                    and isinstance(prev_xy, list)
+                    and len(prev_xy) >= 2
+                ):
+                    d = math.hypot(float(cur_xy[0]) - float(prev_xy[0]), float(cur_xy[1]) - float(prev_xy[1]))
+                else:
+                    d = math.hypot(
+                        float(cur["body_x"]) - float(prev["body_x"]),
+                        float(cur["body_y"]) - float(prev["body_y"]),
+                    )
+                if d <= float(spatial_radius_m):
+                    frame_hit = True
+                    p_conf = float(prev.get("confidence", 0.0))
+                    if p_conf > best_conf:
+                        best_conf = p_conf
+                        best_label = str(prev.get("class_name", best_label))
+            if frame_hit:
+                matched_frames += 1
+        if matched_frames >= need:
+            out_rec = dict(cur)
+            out_rec["class_name"] = best_label
+            out_rec["confidence"] = best_conf
+            ready.append(out_rec)
+    return ready
+
+
 def is_detection_streak_consistent(
     prev_rec: dict[str, Any],
     cur_rec: dict[str, Any],
@@ -446,6 +502,7 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
         return goal
 
     streak: dict[str, list[dict[str, Any]]] = {}
+    spatial_window: list[list[dict[str, Any]]] = []
     candidate_clusters: list[dict[str, Any]] = []
     excluded_xy: list[tuple[float, float]] = []
     if getattr(args, "exclude_file", None) and Path(args.exclude_file).is_file():
@@ -548,27 +605,20 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
             if cname not in present or bx < present[cname]["body_x"]:
                 present[cname] = rec
 
-        for c in list(streak.keys()):
-            if c not in present:
-                streak.pop(c, None)
-        ready_hits: list[dict[str, Any]] = []
-        prebrake_triggered = False
         need_frames = max(1, int(args.consecutive_frames))
-        for c, rec in present.items():
-            prev_list = streak.get(c)
-            if prev_list and not is_detection_streak_consistent(prev_list[-1], rec):
-                streak[c] = [rec]
-            else:
-                streak.setdefault(c, []).append(rec)
-            if len(streak[c]) >= need_frames:
-                ready_hits.append(rec)
-            elif len(streak[c]) == 1 and float(rec["body_x"]) <= 1.25 and float(rec["confidence"]) >= 0.40:
-                prebrake_triggered = True
+        current_recs = list(present.values())
+        ready_hits = update_spatial_detection_window(
+            spatial_window,
+            current_recs,
+            window_size=max(3, need_frames + 1),
+            min_hits=need_frames,
+            spatial_radius_m=0.32,
+        )
         if ready_hits:
             publish_zero_vel(3)
             return min(ready_hits, key=lambda r: float(r["body_x"]))
-        if prebrake_triggered:
-            # 首帧命中近距高置信目标即轻发零速脉冲降冲量，等下一帧 3D 一致性确认后瞬时停稳
+        if any(float(r["body_x"]) <= 1.35 and float(r["confidence"]) >= 0.30 for r in current_recs):
+            # 首帧命中近距目标即轻发零速脉冲降冲量，等滑窗第 2 帧确认后瞬时停稳
             publish_zero_vel(2)
         return None
 

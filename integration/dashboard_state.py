@@ -45,6 +45,11 @@ def timestamp(value, fallback):
 
 def human_view(status, now):
     mission = status.get('mission') or {}
+    open_trash = status.get('open_trash') or None
+    use_open_trash = bool(
+        isinstance(open_trash, dict)
+        and (not mission or float(open_trash.get('updated_at') or 0) >= float(mission.get('_mtime') or 0))
+    )
     arm = status.get('arm') or {}
     piper = status.get('piper_arm') or {}
     perception = status.get('perception') or {}
@@ -66,7 +71,43 @@ def human_view(status, now):
         'align': ('对齐 · 视觉停靠', '按篮子边缘摆正；近处覆盖画面中央后直行，以 0.30 m 前沿深度停车。'),
         'place': ('放置 · 前伸演示', 'Go2 保持停稳，机械臂向前伸出并收回；固定腕空载模式不操作夹爪。'),
     }
-    if mission.get('status') == 'complete':
+    ot_stage_elapsed = 0.0
+    ot_timer_running = False
+    ot_target_label = None
+    ot_completed_count = len(completed)
+    ot_round_num = min(3, len(completed) + 1)
+    if use_open_trash:
+        ot_status = str(open_trash.get('status') or '').strip().lower()
+        ot_stopped = ot_status in ('stopped', 'completed', 'complete')
+        ot_stop_reason = str(open_trash.get('stop_reason') or '')
+        ot_stop_cn = {
+            'TARGET_COUNT_REACHED': '已达目标件数，任务圆满完成',
+            'AREA_CLEAN_EARLY_STOP': '场地内已无剩余目标，已安全缓趴收工',
+            'MAX_ATTEMPTS_REACHED': '已达最大尝试次数上限，已安全缓趴收工',
+            'ARM_NOT_STOWED_SAFE_STOP': '机械臂未确认贴背，拒绝起立安全停机',
+            'RETURN_OR_DROP_FAILED': '返篮或投篮异常，已安全缓趴停止',
+            'PROCESS_EXITED': '任务进程已退出',
+        }.get(ot_stop_reason, ot_stop_reason)
+        end = timestamp(open_trash.get('finished_at'), open_trash.get('updated_at', now)) if ot_stopped else now
+        start = timestamp(open_trash.get('started_at'), open_trash.get('updated_at', end))
+        cycle = timestamp(open_trash.get('cycle_started_at'), start)
+        p_start = timestamp(open_trash.get('phase_started_at'), cycle)
+        ot_timer_running = not ot_stopped
+        ot_stage_elapsed = max(0.0, end - p_start) if ot_timer_running else 0.0
+        ot_completed_count = int(open_trash.get('collected_count') or 0)
+        ot_round_num = max(1, int(open_trash.get('total_attempts') or 1))
+        phase_code = str(open_trash.get('phase') or ('COMPLETED' if ot_status in ('completed', 'complete') else 'STOPPED' if ot_stopped else 'PATROL'))
+        if ot_status in ('completed', 'complete'):
+            stage = '任务已完成'
+            note = ot_stop_cn or '全部目标已入篮，底盘已安全缓趴。'
+        elif ot_stopped:
+            stage = '任务已停止'
+            note = ot_stop_cn or '本轮已终止；请核对现场状态。'
+        else:
+            stage = str(open_trash.get('phase_label') or '开放世界任务运行中')
+            note = str(open_trash.get('phase_note') or '正在执行开放世界巡检与抓取状态机…')
+        ot_target_label = str(open_trash.get('current_target') or '').strip() or '搜寻目标物体'
+    elif mission.get('status') == 'complete':
         stage, note = '三轮完成', '已在篮旁停止，机械臂空载收拢。'
     elif mission.get('status') == 'stopped':
         stage, note = '任务已停止', '本轮未完成；请核对现场。不会自动重试。'
@@ -97,9 +138,15 @@ def human_view(status, now):
     if perception.get('fresh'):
         for d in perception.get('detections', []):
             cls_name = str(d.get('class_name') or '').strip()
+            rej = str(d.get('reject_reason') or '').strip()
+            ver = (
+                '仅监看识别，不发运动命令' if perception.get('source') == 'observe_only'
+                else '有效识别' if d.get('accepted')
+                else f'已过滤（{rej}）' if rej
+                else '搜索线索 / 未通过靠近条件'
+            )
             detections.append({**d, 'label': NAMES.get(cls_name, cls_name or '其他物体'),
-                'verification': ('仅监看识别，不发运动命令' if perception.get('source') == 'observe_only'
-                    else '有效识别' if d.get('accepted') else '搜索线索 / 未通过靠近条件')})
+                'verification': ver})
     cycles = mission.get('cycles', [])
     classes = []
     for name in ('yellow_cube', 'zucchini', 'bowl'):
@@ -152,10 +199,13 @@ def human_view(status, now):
         payload = '空载 · 未真实拾取或投放'
         pose = '演示往返后必须验证已折叠'
     return {'stage': stage, 'note': note, 'arm_label': arm_label,
-            'phase_code': (None if stopped else phase_code),
+            'phase_code': (phase_code if use_open_trash else (None if stopped else phase_code)),
             'arm_note': arm_note, 'payload': payload, 'pose': pose,
-            'target': NAMES.get(mission.get('current_class'), '寻找下一件物体'),
-            'round': min(3, len(completed)+1), 'completed': len(completed), 'classes': classes,
+            'target': (ot_target_label if use_open_trash else NAMES.get(mission.get('current_class'), '寻找下一件物体')),
+            'round': (ot_round_num if use_open_trash else min(3, len(completed)+1)),
+            'completed': (ot_completed_count if use_open_trash else len(completed)),
+            'classes': classes,
             'total_elapsed_s': max(0, end-start), 'round_elapsed_s': max(0, end-cycle),
-            'timer_running': bool(mission) and not stopped, 'stage_elapsed_s': 0,
+            'timer_running': (ot_timer_running if use_open_trash else (bool(mission) and not stopped)),
+            'stage_elapsed_s': (ot_stage_elapsed if use_open_trash else 0),
             'detections': detections}

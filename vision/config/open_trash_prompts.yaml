@@ -5,22 +5,13 @@ model:
   half: true
   front_imgsz: 640
   wrist_imgsz: 640
+# 当前聚焦 5 类核心目标（开放词汇配置驱动，后续可扩展任意新实体名词）
 positive_prompts:
-- plastic bottle
-- beverage can
-- paper cup
-- plastic cup
-- cup
-- crumpled paper ball
-- small cardboard box
-- snack bag
 - bowl
 - yellow cube
+- crumpled paper ball
 - zucchini
-- tape roll
 - banana
-- apple
-- mug
 negative_prompts:
 - shoe
 - slipper
@@ -31,13 +22,13 @@ negative_prompts:
 - table leg
 - robot dog leg
 thresholds:
-  front_conf: 0.26
+  front_conf: 0.22
   wrist_conf: 0.25
   negative_suppress_iou: 0.45
   negative_min_conf: 0.28
 physical_filter_3d:
-  min_depth_m: 0.35
+  min_depth_m: 0.32
   max_depth_m: 2.6
-  min_height_above_ground_m: 0.018
-  max_height_above_ground_m: 0.22
-  max_horizontal_span_m: 0.34
+  min_height_above_ground_m: -0.06
+  max_height_above_ground_m: 0.24
+  max_horizontal_span_m: 0.38

@@ -72,9 +72,33 @@ if [[ "$IS_DRY_RUN" != true ]]; then
     GO2_TASK_RGBD_RELAY="$RELAY_ADDR" "$SYSTEM_PY" "$REPO_ROOT/integration/wait_front_rgbd_ready.py" --timeout 15
   fi
 
-  # 2. 检查或启动常驻 YOLOE 统一推理服务（conda isaaclab）
+  # 2. 检查或启动常驻 YOLOE 统一推理服务（若已运行服务词表与配置不一致，自动重启热加载新词表）
+  NEED_START_YOLOE=false
   if ! curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1; then
-    echo "[OPEN-TRASH] 启动常驻 YOLOE-11m-seg 推理服务 (0.0.0.0:${YOLOE_PORT})..."
+    NEED_START_YOLOE=true
+  else
+    if ! "$SYSTEM_PY" - "$PROMPTS_CONFIG" "$YOLOE_PORT" <<'CHKPY' 2>/dev/null
+import json, sys, urllib.request, yaml
+cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+want = sorted(str(x).strip() for x in (cfg.get("positive_prompts") or []) if str(x).strip())
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[2]}/health", timeout=2.0) as r:
+    h = json.loads(r.read().decode("utf-8"))
+cur = sorted(str(x).strip() for x in (h.get("positive_prompts") or []))
+if cur and cur != want:
+    sys.exit(1)
+if not cur and int(h.get("num_positive_prompts", len(want))) != len(want):
+    sys.exit(1)
+sys.exit(0)
+CHKPY
+    then
+      echo "[开放世界任务] 检测到 YOLOE 词表配置已更新，重启常驻视觉服务 (:${YOLOE_PORT}) 加载最新目标词表..."
+      pkill -f "open_vocab_yoloe_server.py" 2>/dev/null || true
+      sleep 1.0
+      NEED_START_YOLOE=true
+    fi
+  fi
+  if [[ "$NEED_START_YOLOE" == true ]]; then
+    echo "[开放世界任务] 启动常驻 YOLOE-11m-seg 推理服务 (0.0.0.0:${YOLOE_PORT})..."
     "$ISAACLAB_PY" "$REPO_ROOT/vision/open_vocab_yoloe_server.py" \
       --config "$PROMPTS_CONFIG" --host 0.0.0.0 --port "$YOLOE_PORT" \
       >"$RUN_DIR/yoloe_server.log" 2>&1 &
@@ -86,7 +110,7 @@ if [[ "$IS_DRY_RUN" != true ]]; then
       sleep 0.5
     done
     if ! curl -sf "http://127.0.0.1:${YOLOE_PORT}/health" >/dev/null 2>&1; then
-      echo "[OPEN-TRASH ERROR] YOLOE 推理服务启动失败，请查看 $RUN_DIR/yoloe_server.log" >&2
+      echo "[开放世界任务-错误] YOLOE 推理服务启动失败，请查看 $RUN_DIR/yoloe_server.log" >&2
       exit 2
     fi
   fi

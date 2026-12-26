@@ -123,7 +123,7 @@ class OpenTrackAssigner:
 class ApproachLockFilter:
     """3D 锚点实例锁：在靠近阶段将唯一锁定实例映射为 expose_as_class，屏蔽旁边所有同类/异类垃圾。"""
 
-    def __init__(self, *, lost_timeout_s: float = 1.5, ema_alpha: float = 0.65) -> None:
+    def __init__(self, *, lost_timeout_s: float = 0.45, ema_alpha: float = 0.65) -> None:
         self.lost_timeout_s = float(lost_timeout_s)
         self.ema_alpha = float(ema_alpha)
         self._last_lock_sig: tuple[Any, ...] | None = None
@@ -261,49 +261,64 @@ class ApproachLockFilter:
         }
 
 
-def apply_physical_filter_3d(
+def apply_physical_filter_3d_detailed(
     raw_items: list[dict[str, Any]],
     depth_m: np.ndarray,
     intrinsics: CameraIntrinsics,
     depth_filter: DepthFilter,
     camera_mount: CameraMount,
     phys_cfg: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """结合 DepthFilter 与 CameraMount 完成 3D 机体坐标解算及物理高度/跨度过滤。"""
-    min_depth = float(phys_cfg.get("min_depth_m", 0.50))
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """结合 DepthFilter 与 CameraMount 完成 3D 机体坐标解算及物理高度/跨度过滤，同时返回被滤原因。"""
+    min_depth = float(phys_cfg.get("min_depth_m", 0.32))
     max_depth = float(phys_cfg.get("max_depth_m", 2.60))
-    min_h = float(phys_cfg.get("min_height_above_ground_m", 0.018))
-    max_h = float(phys_cfg.get("max_height_above_ground_m", 0.22))
-    max_span = float(phys_cfg.get("max_horizontal_span_m", 0.28))
+    min_h = float(phys_cfg.get("min_height_above_ground_m", -0.06))
+    max_h = float(phys_cfg.get("max_height_above_ground_m", 0.24))
+    max_span = float(phys_cfg.get("max_horizontal_span_m", 0.38))
 
     h_img, w_img = int(depth_m.shape[0]), int(depth_m.shape[1])
     accepted_out: list[dict[str, Any]] = []
+    dropped_out: list[dict[str, Any]] = []
 
     for idx, d in enumerate(raw_items):
+        x1, y1, x2, y2 = [int(v) for v in d["bbox_xyxy"]]
+        lbl = str(d["label"])
+        conf = round(float(d["confidence"]), 4)
         mask_bool = d.get("mask_bool")
         if mask_bool is None and d.get("mask_packbits_zlib_b64"):
             mask_bool = decode_mask_packbits_zlib_b64(d["mask_packbits_zlib_b64"], (h_img, w_img))
         if mask_bool is None:
+            dropped_out.append({"label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2], "reason": "缺少掩膜"})
             continue
-        x1, y1, x2, y2 = [int(v) for v in d["bbox_xyxy"]]
         raw_det = RawDetection(
             instance_id=idx,
             class_id=idx,
-            class_name=str(d["label"]),
+            class_name=lbl,
             confidence=float(d["confidence"]),
             bbox_xyxy=(x1, y1, x2, y2),
             mask=mask_bool,
         )
         m3d = depth_filter.measure(raw_det, depth_m, intrinsics)
         if m3d.position_camera_m is None or m3d.depth_m is None or m3d.bearing_deg is None:
+            dropped_out.append({"label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2], "reason": "深度无效"})
             continue
         d_val = float(m3d.depth_m)
         if not (min_depth <= d_val <= max_depth):
+            dropped_out.append({
+                "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
+                "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
+                "reason": f"距离超限({d_val:.2f}m)",
+            })
             continue
         bx, by, bz = camera_mount.optical_to_body(
             (float(m3d.position_camera_m[0]), float(m3d.position_camera_m[1]), float(m3d.position_camera_m[2]))
         )
-        if not (0.25 <= bx <= max_depth + 0.30 and abs(by) <= 1.80):
+        if not (0.22 <= bx <= max_depth + 0.30 and abs(by) <= 1.85):
+            dropped_out.append({
+                "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
+                "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
+                "reason": f"位置越界(x={bx:.2f},y={by:+.2f})",
+            })
             continue
 
         dims = m3d.dimensions_m
@@ -315,16 +330,25 @@ def apply_physical_filter_3d(
             est_span = float(m3d.apparent_size_m or 0.0)
             est_height = float(bz)
 
-        # 过滤地砖反光/平铺纸片（过低）、桌椅/人腿（过高）、超大不可抓纸箱（过宽）
         if est_height < min_h or est_height > max_h:
+            dropped_out.append({
+                "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
+                "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
+                "reason": f"高度过滤(h={est_height:.2f}m)",
+            })
             continue
         if est_span > max_span:
+            dropped_out.append({
+                "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
+                "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
+                "reason": f"尺寸过宽({est_span:.2f}m)",
+            })
             continue
 
         accepted_out.append(
             {
-                "label": str(d["label"]),
-                "confidence": round(float(d["confidence"]), 4),
+                "label": lbl,
+                "confidence": conf,
                 "body_xyz": [round(float(bx), 4), round(float(by), 4), round(float(bz), 4)],
                 "body_x": round(float(bx), 4),
                 "body_y": round(float(by), 4),
@@ -337,7 +361,21 @@ def apply_physical_filter_3d(
                 "est_span_m": round(float(est_span), 4),
             }
         )
-    return accepted_out
+    return accepted_out, dropped_out
+
+
+def apply_physical_filter_3d(
+    raw_items: list[dict[str, Any]],
+    depth_m: np.ndarray,
+    intrinsics: CameraIntrinsics,
+    depth_filter: DepthFilter,
+    camera_mount: CameraMount,
+    phys_cfg: dict[str, Any],
+) -> list[dict[str, Any]]:
+    accepted, _dropped = apply_physical_filter_3d_detailed(
+        raw_items, depth_m, intrinsics, depth_filter, camera_mount, phys_cfg
+    )
+    return accepted
 
 
 def _call_yoloe_front_http(
@@ -457,6 +495,7 @@ def main() -> int:
     seq = 0
     ready_written = False
     camera_started = False
+    last_diag_log = 0.0
     try:
         while not stop_requested:
             try:
@@ -506,7 +545,7 @@ def main() -> int:
                 raw_items = []
             inf_s = time.perf_counter() - inf_t0
 
-            phys_dets = apply_physical_filter_3d(
+            phys_dets, dropped_dets = apply_physical_filter_3d_detailed(
                 raw_items,
                 frame.aligned_depth_m,
                 frame.intrinsics,
@@ -514,6 +553,15 @@ def main() -> int:
                 camera_mount,
                 phys_cfg,
             )
+            now_m = time.monotonic()
+            if (raw_items or dropped_dets) and (now_m - last_diag_log) >= 2.0:
+                last_diag_log = now_m
+                drop_brief = ", ".join(f"{x['label']}:{x['reason']}" for x in dropped_dets[:4])
+                print(
+                    f"[前视视觉] 原始检出={len(raw_items)} 通过3D过滤={len(phys_dets)} "
+                    f"过滤={len(dropped_dets)}" + (f" ({drop_brief})" if drop_brief else ""),
+                    flush=True,
+                )
             open_dets = tracker.update(phys_dets, capture_ts_mono)
             lock_doc = lock_filter.read_lock_file(args.lock_file)
             compat_targets = lock_filter.filter_targets(open_dets, lock_doc, capture_ts_mono)
@@ -547,6 +595,29 @@ def main() -> int:
                 ready_written = True
 
             try:
+                dash_dets = [
+                    {
+                        "class_name": d["label"],
+                        "confidence": d["confidence"],
+                        "bbox_xyxy": d["bbox_xyxy"],
+                        "accepted": True,
+                        "distance_m": d["depth_m"],
+                        "bearing_deg": d["bearing_deg"],
+                    }
+                    for d in open_dets
+                ]
+                for dr in dropped_dets[:6]:
+                    dash_dets.append(
+                        {
+                            "class_name": dr["label"],
+                            "confidence": dr["confidence"],
+                            "bbox_xyxy": dr["bbox_xyxy"],
+                            "accepted": False,
+                            "distance_m": dr.get("distance_m"),
+                            "bearing_deg": dr.get("bearing_deg"),
+                            "reject_reason": dr.get("reason", "已过滤"),
+                        }
+                    )
                 dashboard.publish(
                     {
                         "kind": "trash",
@@ -554,18 +625,9 @@ def main() -> int:
                         "camera_timestamp_ms": float(getattr(frame, "timestamp_ms", 0.0)),
                         "width": int(frame.color_bgr.shape[1]),
                         "height": int(frame.color_bgr.shape[0]),
-                        "state": "open_trash",
+                        "state": "approach" if lock_doc is not None else "search",
                         "inference_s": float(inf_s),
-                        "detections": [
-                            {
-                                "class_name": d["label"],
-                                "confidence": d["confidence"],
-                                "bbox_xyxy": d["bbox_xyxy"],
-                                "accepted": True,
-                                "depth_m": d["depth_m"],
-                            }
-                            for d in open_dets
-                        ],
+                        "detections": dash_dets,
                     }
                 )
             except Exception:

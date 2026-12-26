@@ -225,3 +225,49 @@ def test_direct_return_basket_straight_line_planner():
     # 3) 中途有障碍：必须回退 Nav2
     p3 = rca.plan_direct_basket_approach((1.85, 1.35, 0.0), basket, _BlockedMidMap())
     assert p3["feasible"] is False and p3["mode"] == "FALLBACK_NAV2"
+
+
+def test_approach_lock_anchor_sync_after_turn_and_forward(tmp_path):
+    """复现实机 T01=(1.11,-0.46) 右转 -25° 对正后，锚点应同步旋转至正前方 (~1.20,+0.05) 不再跟丢。"""
+    import json
+
+    lock_file = tmp_path / "approach_lock.json"
+    lock_file.write_text(
+        json.dumps({"active": True, "target_label": "crumpled paper ball", "anchor_body_xyz": [1.11, -0.46, 0.04]}),
+        encoding="utf-8",
+    )
+    nx, ny = rca.sync_approach_lock_file(lock_file, delta_yaw_deg=-25.0)
+    assert abs(nx - 1.20) < 0.03 and abs(ny - 0.05) < 0.04
+    saved = json.loads(lock_file.read_text(encoding="utf-8"))
+    assert abs(saved["anchor_body_xyz"][0] - nx) < 1e-3
+
+    nx2, ny2 = rca.sync_approach_lock_file(lock_file, delta_forward_m=0.40)
+    assert abs(nx2 - (nx - 0.40)) < 1e-3 and abs(ny2 - ny) < 1e-3
+
+
+def test_direct_return_rgbd_and_roi_guard_prevents_basket_collision():
+    """验证即使地图定位漂移 (dist_map=1.6m)，只要前视识别到黄篮近沿或中下近障深度，立即刹车交视觉精停防撞篮。"""
+    import numpy as np
+
+    depth = np.full((120, 160), 2.0, dtype=np.float32)
+    depth[60:105, 50:110] = 0.44
+    roi_d = rca.compute_front_roi_min_depth_m(depth)
+    assert roi_d is not None and abs(roi_d - 0.44) < 0.02
+
+    # 场景 1：前视看到黄篮 0.72m，无视 map 漂移立刻交视觉精停
+    act1, _ = rca.should_abort_direct_return_drive(
+        dist_basket_map_m=1.60, lidar_min_m=1.80, basket_near_depth_m=0.72, front_roi_depth_m=0.90
+    )
+    assert act1 == "DOCK_HANDOFF"
+
+    # 场景 2：未识别出黄篮但篮前 ROI 深度 <=0.48m，立即急停转视觉精停
+    act2, _ = rca.should_abort_direct_return_drive(
+        dist_basket_map_m=1.20, lidar_min_m=1.50, basket_near_depth_m=None, front_roi_depth_m=0.44
+    )
+    assert act2 == "DOCK_HANDOFF"
+
+    # 场景 3：离篮很远遇到低矮障碍 -> 安全回退 Nav2 绕障
+    act3, _ = rca.should_abort_direct_return_drive(
+        dist_basket_map_m=2.10, lidar_min_m=1.50, basket_near_depth_m=None, front_roi_depth_m=0.42
+    )
+    assert act3 == "FALLBACK_NAV2"
