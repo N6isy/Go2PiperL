@@ -450,18 +450,81 @@ def sync_approach_lock_file(
         return None
 
 
-def compute_front_roi_min_depth_m(depth_m: np.ndarray | None) -> float | None:
-    """计算前视 RGB-D 画面中下前向防撞区近端深度（10% 分位数，专门防低矮黄篮与地面障碍碰撞）。"""
+def compute_front_roi_min_depth_m(
+    depth_m: np.ndarray | None,
+    *,
+    intrinsics: Any = None,
+    camera_mount: Any = None,
+    min_obstacle_height_m: float = 0.06,
+) -> float | None:
+    """计算前视 RGB-D 前向防撞区离地实体障碍近端深度（10% 分位数）。
+
+    当提供 intrinsics 与 camera_mount 时，精确剔除脚下平地砖（只保留 body_z >= min_obstacle_height_m 的凸起障碍/黄篮壁），
+    彻底解决 40° 下俯相机把脚前 0.45m 平地砖误判为低矮障碍的问题。
+    """
     if depth_m is None or not hasattr(depth_m, "shape") or len(depth_m.shape) < 2:
         return None
     h, w = int(depth_m.shape[0]), int(depth_m.shape[1])
     if h < 16 or w < 16:
         return None
-    roi = depth_m[int(h * 0.42) : int(h * 0.88), int(w * 0.28) : int(w * 0.72)]
-    valid = roi[np.isfinite(roi) & (roi >= 0.15) & (roi <= 3.50)]
+    y0, y1 = int(h * 0.30), int(h * 0.88)
+    x0, x1 = int(w * 0.24), int(w * 0.76)
+    roi = depth_m[y0:y1, x0:x1]
+    valid_mask = np.isfinite(roi) & (roi >= 0.15) & (roi <= 3.50)
+
+    if intrinsics is not None and camera_mount is not None:
+        fy = float(getattr(intrinsics, "fy", 0.0) or 0.0)
+        cy = float(getattr(intrinsics, "cy", h * 0.5))
+        if fy > 1.0:
+            ys = np.arange(y0, y1, dtype=np.float32)[:, None]
+            y_down = (ys - cy) / fy * roi
+            pitch_rad = math.radians(float(getattr(camera_mount, "pitch_down_deg", 40.34)))
+            cam_h = float(getattr(camera_mount, "height_m", 0.399))
+            body_z = cam_h - (roi * math.sin(pitch_rad) + y_down * math.cos(pitch_rad))
+            valid_mask = valid_mask & (body_z >= float(min_obstacle_height_m))
+
+    valid = roi[valid_mask]
     if valid.size < 40:
         return None
     return float(np.percentile(valid, 10))
+
+
+def compute_continuous_basket_servo_cmd(
+    near_depth_m: float,
+    safety_depth_m: float,
+    bearing_deg: float,
+    *,
+    stop_depth_m: float = 0.30,
+    target_bearing_deg: float = 8.5,
+    max_vx_mps: float = 0.24,
+    min_vx_mps: float = 0.11,
+    max_wz_rps: float = 0.36,
+) -> tuple[str, float, float, str]:
+    """篮前连续视觉伺服单帧控制律：边平滑前进边实时纠偏航向，一口气到位。
+
+    返回 (status, vx, wz, reason)，status 为 'MOVE' | 'REACHED' | 'SAFETY_STOP' | 'NEED_TURN'。
+    """
+    if float(safety_depth_m) <= 0.20:
+        return "SAFETY_STOP", 0.0, 0.0, f"实时安全深度 {safety_depth_m:.3f}m <= 0.20m，立即停稳防撞篮"
+    if abs(float(bearing_deg)) > 26.0:
+        return "NEED_TURN", 0.0, 0.0, f"偏角 {bearing_deg:+.1f}° 超出连续跟踪范围，切原地对准"
+    rem = float(near_depth_m) - float(stop_depth_m)
+    if rem <= 0.035 and abs(float(bearing_deg)) <= float(target_bearing_deg):
+        return "REACHED", 0.0, 0.0, f"连续视觉伺服到位 (near={near_depth_m:.3f}m, 偏角={bearing_deg:+.1f}°)"
+    # 航向比例纠偏（Go2 +yaw 左转，bearing_deg>0 表示目标在右侧需右转 -> wz<0；死区 ±2.0° 防微晃）
+    brg = float(bearing_deg)
+    if abs(brg) <= 2.0:
+        wz = 0.0
+    else:
+        wz = clamp(-1.25 * math.radians(brg), -float(max_wz_rps), float(max_wz_rps))
+    # 距离越近速度越柔，偏角较大时适当压低前速让车头顺畅回正
+    if rem <= 0.035:
+        vx = 0.0
+    else:
+        raw_vx = clamp(0.55 * rem + 0.06, float(min_vx_mps), float(max_vx_mps))
+        yaw_scale = max(0.35, 1.0 - abs(brg) / 30.0)
+        vx = clamp(raw_vx * yaw_scale, float(min_vx_mps) * 0.75, float(max_vx_mps))
+    return "MOVE", float(vx), float(wz), f"连续靠近 rem={rem:.2f}m brg={brg:+.1f}°"
 
 
 def should_abort_direct_return_drive(
@@ -492,17 +555,22 @@ def should_abort_direct_return_drive(
 
 
 def basket_observation_to_measurement(obs: Any) -> TargetMeasurement:
-    """将 BasketObservation 精确转换为 TargetMeasurement（按 bbox+mask 计算 fills_lateral）。"""
+    """将 BasketObservation 精确转换为 TargetMeasurement（近距已居中时不再被贴边误判成碎片）。"""
     x1, y1, x2, y2 = (int(v) for v in obs.bbox_xyxy)
     mask = getattr(obs, "mask", None)
     width = int(mask.shape[1]) if mask is not None and hasattr(mask, "shape") and len(mask.shape) >= 2 else 640
     fills_lateral = bool(getattr(obs, "clipped", False)) and (x1 <= 2) and (x2 >= width - 2)
+    near_d = float(obs.near_depth_m)
+    brg = float(obs.bearing_deg)
+    raw_frag = bool(getattr(obs, "narrow_side_fragment", False))
+    # 离大篮子 <=0.48m 时贴边是正常几何视野，只要偏角 <=8.5° 就不再当作偏侧碎片反复左右扭摆
+    eff_frag = False if (near_d <= 0.48 and abs(brg) <= 8.5) else raw_frag
     return TargetMeasurement(
-        near_depth_m=float(obs.near_depth_m),
-        safety_depth_m=float(getattr(obs, "safety_depth_m", obs.near_depth_m)),
-        bearing_deg=float(obs.bearing_deg),
+        near_depth_m=near_d,
+        safety_depth_m=float(getattr(obs, "safety_depth_m", near_d)),
+        bearing_deg=brg,
         confidence=float(obs.confidence),
-        is_fragment=bool(getattr(obs, "narrow_side_fragment", False)),
+        is_fragment=eff_frag,
         fills_lateral=fills_lateral,
         bbox_xyxy=(x1, y1, x2, y2),
     )
@@ -960,6 +1028,86 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
             return f"live_safety_depth={m_live.safety_depth_m:.3f}m<=0.19m"
         return ""
 
+    def _run_continuous_visual_dock(initial_meas: TargetMeasurement) -> tuple[str, TargetMeasurement]:
+        """20Hz 连续视觉伺服：边平滑前进边实时纠偏航向，一口气走到篮前停稳（内置防撞与防镂空掉深保护）。"""
+        print(
+            f"[RL 篮前连续伺服] 启动连续视觉靠近 (初始 near={initial_meas.near_depth_m:.3f}m, 偏角={initial_meas.bearing_deg:+.1f}°)",
+            flush=True,
+        )
+        p0 = node.lookup_xyyaw("odom")
+        min_seen_near = float(initial_meas.near_depth_m)
+        last_good_meas = initial_meas
+        last_seen_t = time.monotonic()
+        last_log_t = 0.0
+        servo_deadline = time.monotonic() + min(22.0, max(8.0, float(initial_meas.near_depth_m) / 0.10 + 5.0))
+        while time.monotonic() < servo_deadline and rclpy.ok():
+            if not node._check_rl_active_or_abort():
+                return "ABORTED", last_good_meas
+            with stream.lock:
+                ts = stream.last_ts
+                m_cur = stream.last_meas
+            now_m = time.monotonic()
+            if m_cur is not None and (now_m - ts) <= 0.7:
+                last_seen_t = now_m
+                # 防镂空近壁掉深跳测远壁：连续逼近 <=0.50m 后深度突然反向跳大 >=0.14m，立刻刹停防撞篮
+                if min_seen_near <= 0.50 and float(m_cur.near_depth_m) >= (min_seen_near + 0.14):
+                    node.publish_vel(0.0, 0.0, 0.0)
+                    node.stop_and_settle()
+                    print(
+                        f"[RL 篮前连续伺服-防跳深] 最小近沿={min_seen_near:.3f}m 突跳至 {m_cur.near_depth_m:.3f}m -> 立即停稳防撞篮",
+                        flush=True,
+                    )
+                    return "SAFETY_STOP", last_good_meas
+                if float(m_cur.near_depth_m) < min_seen_near:
+                    min_seen_near = float(m_cur.near_depth_m)
+                last_good_meas = m_cur
+                st_cmd, vx, wz, why = compute_continuous_basket_servo_cmd(
+                    m_cur.near_depth_m,
+                    m_cur.safety_depth_m,
+                    m_cur.bearing_deg,
+                    stop_depth_m=stop_depth_m,
+                    target_bearing_deg=max(float(args.stop_bearing), 8.5),
+                )
+                if st_cmd in ("REACHED", "SAFETY_STOP"):
+                    node.publish_vel(0.0, 0.0, 0.0)
+                    node.stop_and_settle()
+                    print(f"[RL 篮前连续伺服] {why}", flush=True)
+                    return st_cmd, m_cur
+                if st_cmd == "NEED_TURN":
+                    node.publish_vel(0.0, 0.0, 0.0)
+                    node.stop_and_settle()
+                    print(f"[RL 篮前连续伺服] {why}", flush=True)
+                    return "HANDOFF_DISCRETE", m_cur
+                node.publish_vel(vx, 0.0, wz)
+                if (now_m - last_log_t) >= 0.8:
+                    last_log_t = now_m
+                    print(
+                        f"[RL 篮前连续伺服] near={m_cur.near_depth_m:.3f}m 偏角={m_cur.bearing_deg:+.1f}° "
+                        f"指令=(vx={vx:.2f}m/s, wz={wz:+.2f}rad/s)",
+                        flush=True,
+                    )
+            else:
+                if (now_m - last_seen_t) > 0.85:
+                    node.publish_vel(0.0, 0.0, 0.0)
+                    node.stop_and_settle()
+                    print("[RL 篮前连续伺服] 连续 0.85s 未见黄篮，安全停稳交回离散对准", flush=True)
+                    return "HANDOFF_DISCRETE", last_good_meas
+                node.publish_vel(0.0, 0.0, 0.0)
+            # 额外位移硬封顶：连续伺服总前移不超过初始距离 + 0.15m，绝不无限前冲
+            if p0 is not None:
+                p_now = node.lookup_xyyaw("odom")
+                if p_now is not None:
+                    prog_m = compute_projected_forward_m((p0[0], p0[1]), (p_now[0], p_now[1]), p0[2])
+                    if prog_m >= max(0.30, float(initial_meas.near_depth_m) - stop_depth_m + 0.18):
+                        node.publish_vel(0.0, 0.0, 0.0)
+                        node.stop_and_settle()
+                        print(f"[RL 篮前连续伺服] 已达安全位移上限 ({prog_m:.2f}m)，停稳复核", flush=True)
+                        return "HANDOFF_DISCRETE", last_good_meas
+            rclpy.spin_once(node, timeout_sec=0.04)
+        node.publish_vel(0.0, 0.0, 0.0)
+        node.stop_and_settle()
+        return "HANDOFF_DISCRETE", last_good_meas
+
     stream.start()
     started = time.monotonic()
     map_turn_attempted = False
@@ -981,32 +1129,62 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                 )
                 if guard_kind == "STOP_CONVERGED":
                     print(
-                        f"[RL DOCK GUARD] 近壁掉深跳测远壁: prev={last_fwd_prev_near:.3f}m "
-                        f"fwd={last_fwd_actual_m:.3f}m measured={meas.near_depth_m:.3f}m brg={meas.bearing_deg:+.1f}deg -> 立即停靠防撞篮",
+                        f"[RL 篮前精停-护栏] 近壁掉深跳测远壁: prev={last_fwd_prev_near:.3f}m "
+                        f"fwd={last_fwd_actual_m:.3f}m measured={meas.near_depth_m:.3f}m brg={meas.bearing_deg:+.1f}° -> 立即停靠防撞篮",
                         flush=True,
                     )
                     print("RL DOCK CONVERGED OK", flush=True)
                     return 0
                 if guard_kind == "CREEP_AND_CONVERGE":
                     print(
-                        f"[RL DOCK GUARD] 中近距跳测远壁: prev={last_fwd_prev_near:.3f}m "
+                        f"[RL 篮前精停-护栏] 中近距跳测远壁: prev={last_fwd_prev_near:.3f}m "
                         f"fwd={last_fwd_actual_m:.3f}m measured={meas.near_depth_m:.3f}m -> 限幅微补 +{creep_m:.3f}m 后停靠",
                         flush=True,
                     )
                     if creep_m > 0.01:
                         ok_c, msg_c = node.execute_forward_m(creep_m, timeout_s=10.0, abort_fn=_live_basket_near_abort)
-                        print(f"[RL DOCK GUARD CREEP] ok={ok_c} ({msg_c})", flush=True)
+                        print(f"[RL 篮前精停-微补] ok={ok_c} ({msg_c})", flush=True)
                         if not ok_c:
                             return 6
                     print("RL DOCK CONVERGED OK", flush=True)
                     return 0
+
+                # 一旦清晰看到黄篮且偏角在 ±20° 内、距篮 > 0.34m，直接启动连续视觉伺服一口气平滑到位（消灭走走停停）
+                if abs(meas.bearing_deg) <= 20.0 and meas.near_depth_m > (stop_depth_m + 0.035):
+                    search_idx = 0
+                    c_status, c_meas = _run_continuous_visual_dock(meas)
+                    if c_status == "ABORTED":
+                        return 6
+                    if c_status == "SAFETY_STOP":
+                        print("RL DOCK CONVERGED OK", flush=True)
+                        return 0
+                    if c_status == "REACHED":
+                        final_step = compute_final_blind_advance_m(
+                            c_meas.near_depth_m,
+                            stop_depth_m,
+                            float(args.final_advance_m),
+                            lock_rebound_comp_m=0.0,
+                        )
+                        if final_step > 0.005:
+                            print(f"[RL 篮前终段收口] +{final_step:.3f}m", flush=True)
+                            ok_f, msg_f = node.execute_forward_m(final_step, timeout_s=14.0, abort_fn=_live_basket_near_abort)
+                            print(f"[RL 篮前终段结果] ok={ok_f} ({msg_f})", flush=True)
+                            if not ok_f:
+                                return 6
+                        print("RL DOCK CONVERGED OK", flush=True)
+                        return 0
+                    # HANDOFF_DISCRETE：继续外层离散静止复核一轮
+                    last_fwd_prev_near = meas.near_depth_m
+                    last_fwd_actual_m = max(0.0, meas.near_depth_m - c_meas.near_depth_m)
+                    continue
+
             action = plan_next_look_move_action(meas, cfg)
             print(
-                f"[RL DOCK {r_idx}/{cfg.max_rounds}] "
+                f"[RL 篮前精停 {r_idx}/{cfg.max_rounds}] "
                 + (
-                    f"near={meas.near_depth_m:.3f}m brg={meas.bearing_deg:+.1f}deg frag={meas.is_fragment}"
+                    f"近沿={meas.near_depth_m:.3f}m 偏角={meas.bearing_deg:+.1f}° 贴边={meas.is_fragment}"
                     if meas
-                    else "target=NONE"
+                    else "未检出黄篮"
                 )
                 + f" -> {action.kind}({action.value:+.3f}) ({action.reason})",
                 flush=True,
@@ -1139,9 +1317,10 @@ def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
         if not ok_t:
             return 4
 
-    # 2) 若需直行超过 0.15m，全程开启前视 RGB-D 黄篮/深度防撞 + 2D 激光三保险，绝不蒙眼盲冲！
+    # 2) 若需直行超过 0.15m，全程开启前视 RGB-D 黄篮/离地障碍防撞（剔除平地砖）+ 2D 激光三保险
     if plan["mode"] == "TURN_AND_DRIVE" and float(plan["drive_m"]) > 0.15:
         from basket_rgbd_detector import YellowBasketDetector
+        from camera_mount import CameraMount
         from network_rgbd_source import TcpRgbdSource
         import threading
 
@@ -1151,6 +1330,7 @@ def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
         rgbd_stop = threading.Event()
         rgbd_state: dict[str, Any] = {"ts": 0.0, "basket_near_m": None, "roi_min_m": None}
         drive_detector = YellowBasketDetector()
+        drive_mount = CameraMount(forward_offset_m=0.179, lateral_offset_m=-0.009, height_m=0.399, pitch_down_deg=40.34)
         drive_cam = TcpRgbdSource(
             host=str(args.host),
             port=int(args.port),
@@ -1167,7 +1347,12 @@ def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
                     except Exception:
                         time.sleep(0.05)
                         continue
-                    roi_d = compute_front_roi_min_depth_m(frame.aligned_depth_m)
+                    roi_d = compute_front_roi_min_depth_m(
+                        frame.aligned_depth_m,
+                        intrinsics=frame.intrinsics,
+                        camera_mount=drive_mount,
+                        min_obstacle_height_m=0.06,
+                    )
                     obs = drive_detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
                     b_near = (
                         float(obs.near_depth_m)

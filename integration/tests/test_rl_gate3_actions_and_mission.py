@@ -271,3 +271,61 @@ def test_direct_return_rgbd_and_roi_guard_prevents_basket_collision():
         dist_basket_map_m=2.10, lidar_min_m=1.50, basket_near_depth_m=None, front_roi_depth_m=0.42
     )
     assert act3 == "FALLBACK_NAV2"
+
+
+def test_front_roi_filters_flat_floor_and_keeps_raised_obstacle():
+    """验证 40.34° 下俯相机照到的平地砖 (body_z≈0) 不再误报低矮障碍，而 20cm 高障碍物能精准触发。"""
+    import math
+    from types import SimpleNamespace
+    import numpy as np
+    from camera_mount import CameraMount
+
+    h, w = 240, 320
+    fy, cy = 300.0, 120.0
+    intr = SimpleNamespace(fy=fy, cy=cy)
+    mount = CameraMount(height_m=0.399, pitch_down_deg=40.34)
+    pitch = math.radians(mount.pitch_down_deg)
+
+    # 1) 构造纯平地砖深度图（每像素 body_z == 0）
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    denom = math.sin(pitch) + ((ys - cy) / fy) * math.cos(pitch)
+    floor_depth = np.where(denom > 0.05, mount.height_m / np.maximum(denom, 0.05), 3.0).astype(np.float32)
+    floor_depth = np.repeat(floor_depth, w, axis=1)
+    assert rca.compute_front_roi_min_depth_m(floor_depth, intrinsics=intr, camera_mount=mount) is None
+
+    # 2) 在画面中央放置一个 0.44m 远、高 0.22m 的障碍物/黄篮壁 -> 必须精准触发
+    obs_depth = floor_depth.copy()
+    obs_depth[75:125, 110:210] = 0.44
+    d_obs = rca.compute_front_roi_min_depth_m(obs_depth, intrinsics=intr, camera_mount=mount)
+    assert d_obs is not None and abs(d_obs - 0.44) < 0.02
+
+
+def test_near_basket_fragment_suppressed_and_continuous_servo_law():
+    """验证近距贴边不再触发左右摇摆，且连续视觉伺服控制律按偏角平滑纠偏并在近距安全收口。"""
+    from types import SimpleNamespace
+
+    # 1) 近距 0.39m、偏角 -3.7° 即使贴边也不应被判为碎片引发 ±8° 摇摆
+    obs = SimpleNamespace(
+        bbox_xyxy=(0, 120, 420, 460),
+        mask=None,
+        clipped=True,
+        near_depth_m=0.39,
+        safety_depth_m=0.35,
+        bearing_deg=-3.7,
+        confidence=0.92,
+        narrow_side_fragment=True,
+    )
+    m = rca.basket_observation_to_measurement(obs)
+    assert m.is_fragment is False
+
+    # 2) 连续视觉伺服：目标在右侧 (+10°)，0.75m 远 -> 平滑前进且向右微纠偏 (wz < 0)
+    st1, vx1, wz1, _ = rca.compute_continuous_basket_servo_cmd(0.75, 0.72, +10.0)
+    assert st1 == "MOVE" and 0.10 <= vx1 <= 0.24 and wz1 < -0.05
+
+    # 3) 到达 0.32m、偏角 +3.0° -> 判 REACHED 一次性收口
+    st2, vx2, wz2, _ = rca.compute_continuous_basket_servo_cmd(0.32, 0.30, +3.0)
+    assert st2 == "REACHED" and vx2 == 0.0 and wz2 == 0.0
+
+    # 4) 安全深度 <= 0.20m -> 立即 SAFETY_STOP
+    st3, vx3, wz3, _ = rca.compute_continuous_basket_servo_cmd(0.25, 0.19, +2.0)
+    assert st3 == "SAFETY_STOP" and vx3 == 0.0 and wz3 == 0.0
