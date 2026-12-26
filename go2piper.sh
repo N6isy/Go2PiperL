@@ -107,6 +107,7 @@ Go2 (v19 RL) + PiPER-L 控制台 (./go2piper.sh)
                                         【卧倒单抓】开放词汇正前方单件抓取（自动拉起/复用 :18875 YOLOE）
   ./go2piper.sh status                  纯只读体检：tmux 四路、RL 倾角/电量/温度、PiPER 贴背联锁、相机与 YOLOE
   ./go2piper.sh logs                    进入 4 分屏 tmux 实时查看 T1/T2/T3/T4 日志（Ctrl+B 后按 D 脱离）
+  ./go2piper.sh rviz                    单独重新打开 RViz 窗口（Domain 10 隔离域，不影响后台定位与控制）
   ./go2piper.sh stock                   退出 RL 并恢复板端原厂 SportMode
   ./go2piper.sh help                    显示本帮助
 EOF
@@ -510,6 +511,27 @@ cmd_park() {
   fi
 }
 
+cmd_rviz() {
+  local rviz_cfg="/home/liuzeqi/EAI/go2/go2_ros2_nav/install/share/go2_slam/rviz/go2.rviz"
+  local clean_path
+  clean_path="$(clean_system_path)"
+  mkdir -p "$STACK_DIR"
+  echo "[rviz] 正在 Domain ${RL_DOMAIN_ID} (lo) 独立启动 RViz 窗口（不影响后台定位与 RL 控制）..."
+  nohup env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_PROMPT_MODIFIER -u VIRTUAL_ENV -u PYTHONHOME -u PYTHONPATH \
+    PATH="$clean_path" \
+    /bin/bash --noprofile --norc -c "
+      set -eo pipefail
+      export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID=\"$RL_DOMAIN_ID\"
+      set +u; source \"$GO2_SETUP\" >/dev/null; set -u
+      export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      export UNITREE_NET_IFACE=lo ROS_DOMAIN_ID=\"$RL_DOMAIN_ID\"
+      export CYCLONEDDS_URI=\"file://$LOCAL_DDS_XML\"
+      unset ROS_LOCALHOST_ONLY
+      exec rviz2 -d \"$rviz_cfg\"
+    " >"$STACK_DIR/rviz_standalone.log" 2>&1 </dev/null &
+  echo "✅ [rviz 已启动] PID=$!（日志: $STACK_DIR/rviz_standalone.log）"
+}
+
 cmd_stock() {
   echo "[stock] 先安全关闭本地 RL 底座..."
   cmd_down
@@ -532,6 +554,7 @@ main() {
     grasp) cmd_grasp "$@" ;;
     status) cmd_status "$@" ;;
     logs|attach) cmd_logs "$@" ;;
+    rviz) cmd_rviz "$@" ;;
     down) cmd_down "$@" ;;
     park) cmd_park "$@" ;;
     stock) cmd_stock "$@" ;;

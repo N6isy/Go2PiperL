@@ -53,6 +53,7 @@ cd /home/liuzeqi/EAI/main/Go2_Codebase
   4. `T4`：`lab_full_v1` 纯定位（`use_rl_odom:=true`），并将监看台切换至 `--rl` 隔离域。
 - 查看状态：`./go2piper.sh status`
 - 查看四路实时日志：`./go2piper.sh logs`（退出查看按 `Ctrl+B` 再按 `D`，后台服务继续运行；日志文件保存在 `/tmp/go2piper_rl_stack/latest/`）
+- 如 RViz 窗口意外关闭，单独重开：`./go2piper.sh rviz`（不影响运行中的定位与控制）
 
 ### 步骤 4：起立并核对定位
 ```bash

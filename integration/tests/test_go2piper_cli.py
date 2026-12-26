@@ -25,7 +25,7 @@ def test_go2piper_cli_syntax_and_help():
         check=True,
     )
     out = res.stdout
-    for sub in ("prepare", "recover", "up", "stand", "run", "park", "down", "status", "logs", "grasp", "stock"):
+    for sub in ("prepare", "recover", "up", "stand", "run", "park", "down", "status", "logs", "rviz", "grasp", "stock"):
         assert f"./go2piper.sh {sub}" in out
 
 
