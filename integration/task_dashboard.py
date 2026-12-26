@@ -6,6 +6,7 @@ No Sport publisher, actions, camera initialization or physical control here.
 import argparse
 import json
 import math
+import os
 import socketserver
 import signal
 import shlex
@@ -379,7 +380,7 @@ class Feeds:
                 'memory_entries': entries,
                 'updated_at': newest.stat().st_mtime,
             }
-        except (OSError, ValueError):
+        except Exception:
             return None
 
     @staticmethod

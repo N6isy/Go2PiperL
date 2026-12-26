@@ -464,3 +464,38 @@ def test_human_view_uses_live_open_trash_state_and_running_clock():
     assert view['target'] == 'T02 · 废纸团'
     assert view['completed'] == 1
     assert view['total_elapsed_s'] > 0 and view['stage_elapsed_s'] > 0
+
+
+def test_read_open_trash_state_handles_live_and_dead_pid(tmp_path, monkeypatch):
+    """验证 _read_open_trash_state 在 running 态检查存活/已退出 PID 不再触发 NameError。"""
+    import os
+    import task_dashboard
+
+    fake_file = tmp_path / 'task_dashboard.py'
+    fake_file.write_text('', encoding='utf-8')
+    run_dir = tmp_path / 'logs' / 'open_trash_20261226_223000'
+    run_dir.mkdir(parents=True)
+    ledger_p = run_dir / 'mission_ledger.json'
+
+    monkeypatch.setattr(task_dashboard, '__file__', str(fake_file))
+
+    # 1) 存活 PID -> 保持 running
+    ledger_p.write_text(json.dumps({
+        'run_id': 'open_trash_20261226_223000',
+        'status': 'running',
+        'pid': os.getpid(),
+        'phase': 'PATROL',
+        'phase_label': '巡检搜索目标',
+    }), encoding='utf-8')
+    st_live = Feeds._read_open_trash_state()
+    assert st_live is not None and st_live['status'] == 'running' and st_live['phase'] == 'PATROL'
+
+    # 2) 不存在的 PID -> 自动识别为 stopped(PROCESS_EXITED)
+    ledger_p.write_text(json.dumps({
+        'run_id': 'open_trash_20261226_223000',
+        'status': 'running',
+        'pid': 99999999,
+        'phase': 'PATROL',
+    }), encoding='utf-8')
+    st_dead = Feeds._read_open_trash_state()
+    assert st_dead is not None and st_dead['status'] == 'stopped' and st_dead['stop_reason'] == 'PROCESS_EXITED'
