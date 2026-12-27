@@ -326,6 +326,7 @@ def apply_physical_filter_3d_detailed(
     min_h = float(phys_cfg.get("min_height_above_ground_m", -0.06))
     max_h = float(phys_cfg.get("max_height_above_ground_m", 0.24))
     max_span = float(phys_cfg.get("max_horizontal_span_m", 0.38))
+    per_class_dims = phys_cfg.get("per_class_max_dims") or {}
 
     h_img, w_img = int(depth_m.shape[0]), int(depth_m.shape[1])
     accepted_out: list[dict[str, Any]] = []
@@ -381,18 +382,22 @@ def apply_physical_filter_3d_detailed(
             est_span = float(m3d.apparent_size_m or 0.0)
             est_height = float(bz)
 
-        if est_height < min_h or est_height > max_h:
+        cls_lim = per_class_dims.get(lbl) if isinstance(per_class_dims, dict) else None
+        eff_max_h = float(cls_lim.get("max_height_above_ground_m", max_h)) if isinstance(cls_lim, dict) else max_h
+        eff_max_span = float(cls_lim.get("max_horizontal_span_m", max_span)) if isinstance(cls_lim, dict) else max_span
+
+        if est_height < min_h or est_height > eff_max_h:
             dropped_out.append({
                 "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
                 "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
-                "reason": f"高度过滤(h={est_height:.2f}m)",
+                "reason": f"高度过滤(h={est_height:.2f}m>{eff_max_h:.2f}m)",
             })
             continue
-        if est_span > max_span:
+        if est_span > eff_max_span:
             dropped_out.append({
                 "label": lbl, "confidence": conf, "bbox_xyxy": [x1, y1, x2, y2],
                 "distance_m": round(d_val, 3), "bearing_deg": round(float(m3d.bearing_deg), 1),
-                "reason": f"尺寸过宽({est_span:.2f}m)",
+                "reason": f"尺寸过宽({est_span:.2f}m>{eff_max_span:.2f}m)",
             })
             continue
 

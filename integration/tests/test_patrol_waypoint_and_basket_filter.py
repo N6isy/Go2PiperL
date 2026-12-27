@@ -51,7 +51,7 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
     def test_site_config_loads_real_basket_and_boundary(self) -> None:
         self.assertAlmostEqual(self.site.basket_center_xy[0], 1.849, places=3)
         self.assertAlmostEqual(self.site.basket_center_xy[1], -0.216, places=3)
-        self.assertAlmostEqual(self.site.ignore_drop_zone_radius_m, 0.48, places=2)
+        self.assertAlmostEqual(self.site.ignore_drop_zone_radius_m, 0.68, places=2)
         self.assertEqual(len(self.site.boundary_polygon), 4)
 
     def test_all_default_waypoints_inside_polygon_and_outside_basket_zone(self) -> None:

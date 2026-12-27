@@ -60,15 +60,29 @@ def bbox_iou_xyxy(a: list[float] | tuple[float, ...], b: list[float] | tuple[flo
     return float(inter / denom) if denom > 1e-9 else 0.0
 
 
+def bbox_containment_in_other(inner: list[float] | tuple[float, ...], outer: list[float] | tuple[float, ...]) -> float:
+    """计算 inner 框落入 outer 框内部的比例（intersection / area_inner），用于拦截大黄篮框内一角或已入筐物体的误检。"""
+    ix1 = max(float(inner[0]), float(outer[0]))
+    iy1 = max(float(inner[1]), float(outer[1]))
+    ix2 = min(float(inner[2]), float(outer[2]))
+    iy2 = min(float(inner[3]), float(outer[3]))
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_inner = max(0.0, float(inner[2]) - float(inner[0])) * max(0.0, float(inner[3]) - float(inner[1]))
+    return float(inter / area_inner) if area_inner > 1e-9 else 0.0
+
+
 def suppress_negative_detections(
     raw_detections: list[dict[str, Any]],
     positive_labels: set[str],
     negative_labels: set[str],
     *,
     iou_threshold: float = 0.45,
+    containment_threshold: float = 0.45,
     negative_min_conf: float = 0.28,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """基于正/负样本框竞争抑制，剔除拖鞋、电线、狗腿、黄篮等干扰物重叠误检。
+    """基于正/负样本框竞争抑制（IoU + 框内包含率），剔除拖鞋、电线、狗腿、黄篮及篮内已投物体的重叠误检。
 
     返回: (kept_positives, suppressed_positives)
     """
@@ -91,8 +105,9 @@ def suppress_negative_detections(
             if n_conf < negative_min_conf and n_conf <= p_conf:
                 continue
             iou = bbox_iou_xyxy(p_box, n["bbox_xyxy"])
-            if iou >= iou_threshold and (n_conf >= p_conf or n_conf >= negative_min_conf):
-                blocked_by = (str(n.get("label", "")), round(n_conf, 4), round(iou, 3))
+            cont = bbox_containment_in_other(p_box, n["bbox_xyxy"])
+            if (iou >= iou_threshold or cont >= containment_threshold) and (n_conf >= p_conf or n_conf >= negative_min_conf):
+                blocked_by = (str(n.get("label", "")), round(n_conf, 4), round(iou, 3), round(cont, 3))
                 break
         if blocked_by is not None:
             item = dict(p)
@@ -100,6 +115,7 @@ def suppress_negative_detections(
                 "label": blocked_by[0],
                 "confidence": blocked_by[1],
                 "iou": blocked_by[2],
+                "containment": blocked_by[3],
             }
             suppressed.append(item)
         else:
@@ -184,6 +200,7 @@ class OpenVocabYoloeEngine:
         self.front_conf = float(thr.get("front_conf", 0.30))
         self.wrist_conf = float(thr.get("wrist_conf", 0.25))
         self.neg_suppress_iou = float(thr.get("negative_suppress_iou", 0.45))
+        self.neg_suppress_containment = float(thr.get("negative_suppress_containment", 0.45))
         self.neg_min_conf = float(thr.get("negative_min_conf", 0.28))
 
         self._lock = threading.Lock()
@@ -393,6 +410,7 @@ class OpenVocabYoloeEngine:
             pos_set,
             neg_set,
             iou_threshold=self.neg_suppress_iou,
+            containment_threshold=self.neg_suppress_containment,
             negative_min_conf=self.neg_min_conf,
         )
         kept = [d for d in kept if float(d["confidence"]) >= use_conf]
@@ -479,6 +497,7 @@ class OpenVocabYoloeEngine:
                     {prompt},
                     set(neg_list),
                     iou_threshold=self.neg_suppress_iou,
+                    containment_threshold=self.neg_suppress_containment,
                     negative_min_conf=self.neg_min_conf,
                 )
                 cand_kept = [d for d in cand_kept if float(d["confidence"]) >= use_conf]
@@ -501,6 +520,7 @@ class OpenVocabYoloeEngine:
                     pos_set,
                     neg_set,
                     iou_threshold=self.neg_suppress_iou,
+                    containment_threshold=self.neg_suppress_containment,
                     negative_min_conf=self.neg_min_conf,
                 )
                 cand_kept = [d for d in cand_kept if float(d["confidence"]) >= use_conf]
@@ -553,6 +573,8 @@ class OpenVocabYoloeEngine:
             "positive_count": len(self.positive_prompts),
             "negative_count": len(self.negative_prompts),
             "positive_prompts": list(self.positive_prompts),
+            "negative_prompts": list(self.negative_prompts),
+            "supports_containment_suppress": True,
             "gpu_memory_allocated_mb": gpu_alloc_mb,
             "gpu_memory_reserved_mb": gpu_res_mb,
         }

@@ -80,13 +80,13 @@ if [[ "$IS_DRY_RUN" != true ]]; then
     if ! "$SYSTEM_PY" - "$PROMPTS_CONFIG" "$YOLOE_PORT" <<'CHKPY' 2>/dev/null
 import json, sys, urllib.request, yaml
 cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
-want = sorted(str(x).strip() for x in (cfg.get("positive_prompts") or []) if str(x).strip())
+want_pos = sorted(str(x).strip() for x in (cfg.get("positive_prompts") or []) if str(x).strip())
+want_neg = sorted(str(x).strip() for x in (cfg.get("negative_prompts") or []) if str(x).strip())
 with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[2]}/health", timeout=2.0) as r:
     h = json.loads(r.read().decode("utf-8"))
-cur = sorted(str(x).strip() for x in (h.get("positive_prompts") or []))
-if cur and cur != want:
-    sys.exit(1)
-if not cur and int(h.get("num_positive_prompts", len(want))) != len(want):
+cur_pos = sorted(str(x).strip() for x in (h.get("positive_prompts") or []))
+cur_neg = sorted(str(x).strip() for x in (h.get("negative_prompts") or []))
+if cur_pos != want_pos or cur_neg != want_neg or not bool(h.get("supports_containment_suppress")):
     sys.exit(1)
 sys.exit(0)
 CHKPY

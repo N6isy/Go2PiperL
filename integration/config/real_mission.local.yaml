@@ -89,7 +89,7 @@ patrol:
       - [3.91, 1.61]
       - [3.91, -0.09]
       - [-0.04, -0.09]
-  ignore_drop_zone_radius_m: 0.48
+  ignore_drop_zone_radius_m: 0.68
   # Default patrol entry pose in lab_full_v1 (set near the recorded fixed boot pose
   # for full-lab unbounded navigation and plan-only checks).
   entry_pose:

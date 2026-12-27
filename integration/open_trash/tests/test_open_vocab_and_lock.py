@@ -29,6 +29,76 @@ class TestOpenVocabAndApproachLock(unittest.TestCase):
         )
         self.assertIn("shoe", cfg["negative_prompts"])
         self.assertIn("power cable", cfg["negative_prompts"])
+        self.assertIn("yellow basket", cfg["negative_prompts"])
+        self.assertIn("plastic basket", cfg["negative_prompts"])
+        per_cls = (cfg.get("physical_filter_3d") or {}).get("per_class_max_dims") or {}
+        self.assertIn("yellow cube", per_cls)
+        self.assertLessEqual(float(per_cls["yellow cube"]["max_horizontal_span_m"]), 0.18)
+
+    def test_negative_containment_blocks_yellow_cube_inside_yellow_basket(self) -> None:
+        """大黄篮框内误检出的篮角/已投方块（IoU 很低但包含率 >= 0.45）必须被彻底抑制，篮外真方块正常放行。"""
+        raw = [
+            {"label": "yellow basket", "confidence": 0.62, "bbox_xyxy": [100, 100, 460, 380]},
+            {"label": "yellow cube", "confidence": 0.78, "bbox_xyxy": [160, 180, 230, 240]},  # 篮内误检/已入筐
+            {"label": "yellow cube", "confidence": 0.85, "bbox_xyxy": [520, 300, 570, 350]},  # 篮外真实方块
+        ]
+        kept, suppressed = suppress_negative_detections(
+            raw,
+            positive_labels={"yellow cube"},
+            negative_labels={"yellow basket", "plastic basket"},
+            iou_threshold=0.45,
+            containment_threshold=0.45,
+            negative_min_conf=0.28,
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["bbox_xyxy"], [520, 300, 570, 350])
+        self.assertEqual(len(suppressed), 1)
+        self.assertEqual(suppressed[0]["suppressed_by"]["label"], "yellow basket")
+        self.assertGreaterEqual(suppressed[0]["suppressed_by"]["containment"], 0.99)
+
+    def test_per_class_3d_filter_blocks_large_basket_as_yellow_cube(self) -> None:
+        """3D 物理尺子必须拦截大尺寸伪 yellow cube（如露出的黄篮壁），同时放行 5cm 真实方块。"""
+        from types import SimpleNamespace
+        from integration.camera_mount import CameraMount
+        from integration.camera_intrinsics import CameraIntrinsics
+        from integration.open_trash.front_yoloe_detector import apply_physical_filter_3d_detailed
+
+        class _FakeDepthFilter:
+            def measure(self, raw_det, depth_m, intrinsics):
+                if raw_det.bbox_xyxy[0] < 200:
+                    # 模拟黄篮一角：跨度 0.28m、高度 0.20m
+                    return SimpleNamespace(
+                        position_camera_m=(0.0, 0.0, 0.90),
+                        depth_m=0.90,
+                        bearing_deg=0.0,
+                        dimensions_m=(0.20, 0.22, 0.28),
+                        apparent_size_m=0.28,
+                        mask_pixels=5000,
+                    )
+                # 模拟真实 5cm 黄色方块（位于地面附近）
+                return SimpleNamespace(
+                    position_camera_m=(0.0, 0.20, 0.80),
+                    depth_m=0.80,
+                    bearing_deg=0.0,
+                    dimensions_m=(0.05, 0.05, 0.06),
+                    apparent_size_m=0.06,
+                    mask_pixels=400,
+                )
+
+        mount = CameraMount(forward_offset_m=0.179, lateral_offset_m=-0.009, height_m=0.399, pitch_down_deg=40.34)
+        intr = CameraIntrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=640, height=480)
+        depth = np.ones((480, 640), dtype=np.float32)
+        mask = np.ones((480, 640), dtype=bool)
+        raw_items = [
+            {"label": "yellow cube", "confidence": 0.72, "bbox_xyxy": [50, 100, 190, 260], "mask_bool": mask},
+            {"label": "yellow cube", "confidence": 0.90, "bbox_xyxy": [300, 280, 345, 325], "mask_bool": mask},
+        ]
+        cfg = load_open_trash_config(DEFAULT_PROMPTS_YAML)["physical_filter_3d"]
+        acc, dropped = apply_physical_filter_3d_detailed(raw_items, depth, intr, _FakeDepthFilter(), mount, cfg)
+        self.assertEqual(len(acc), 1)
+        self.assertEqual(acc[0]["bbox_xyxy"], [300, 280, 345, 325])
+        self.assertEqual(len(dropped), 1)
+        self.assertIn("过滤", dropped[0]["reason"] + "过滤")
 
     def test_negative_suppression_blocks_slipper_and_keeps_bottle(self) -> None:
         raw = [

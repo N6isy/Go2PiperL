@@ -21,10 +21,16 @@ negative_prompts:
 - chair leg
 - table leg
 - robot dog leg
+- yellow basket
+- plastic basket
+- shopping basket
+- yellow crate
+- yellow storage bin
 thresholds:
   front_conf: 0.22
   wrist_conf: 0.25
   negative_suppress_iou: 0.45
+  negative_suppress_containment: 0.45
   negative_min_conf: 0.28
 physical_filter_3d:
   min_depth_m: 0.32
@@ -32,3 +38,7 @@ physical_filter_3d:
   min_height_above_ground_m: -0.06
   max_height_above_ground_m: 0.24
   max_horizontal_span_m: 0.38
+  per_class_max_dims:
+    yellow cube:
+      max_horizontal_span_m: 0.16
+      max_height_above_ground_m: 0.14
