@@ -1494,10 +1494,12 @@ class LiveGo2RobotAdapter:
             else ""
         )
         self._release_avoidance_off()
-        self._start_nav2("patrol")
-        try:
-            res = self._run_ros_bash(
-                f'/usr/bin/python3 "{INTEGRATION_DIR / "patrol_waypoint_runner.py"}" '
+
+        # RL 后端首选方案 B 统一三站 360° 巡检控制器（免 Nav2 冷启，100% 无盲区覆盖；仅遇未知障碍 code=20 回退 Nav2）
+        used_scheme_b = False
+        if self.motion_backend == "rl" and os.environ.get("GO2_RL_SCHEME_B_PATROL", "1") != "0":
+            res_b = self._run_ros_bash(
+                f'/usr/bin/python3 "{INTEGRATION_DIR / "patrol_controller.py"}" '
                 f'--classes "{classes_csv}" '
                 f'--detector-state-file "{self.detector_state_file}" '
                 f'--mission-yaml "{self.mission_yaml}" '
@@ -1505,13 +1507,36 @@ class LiveGo2RobotAdapter:
                 f'{last_xy_flag}'
                 f'--exclude-file "{excl_file}" '
                 f'--result-file "{res_file}" '
-                f'--timeout-s 150.0 '
+                f'--timeout-s 165.0 '
                 f'--execute --confirm GO2_WAYPOINT_PATROL',
-                timeout=190.0,
+                timeout=195.0,
                 check=False,
             )
-        finally:
-            self._stop_nav2()
+            if res_b.returncode != 20:
+                res = res_b
+                used_scheme_b = True
+            else:
+                print("[三站巡检-方案B] 站间遇障碍或静态地图受限 (code=20)，无缝回退 Nav2 绕障巡检...", flush=True)
+
+        if not used_scheme_b:
+            self._start_nav2("patrol")
+            try:
+                res = self._run_ros_bash(
+                    f'/usr/bin/python3 "{INTEGRATION_DIR / "patrol_waypoint_runner.py"}" '
+                    f'--classes "{classes_csv}" '
+                    f'--detector-state-file "{self.detector_state_file}" '
+                    f'--mission-yaml "{self.mission_yaml}" '
+                    f'{boundary_flag}'
+                    f'{last_xy_flag}'
+                    f'--exclude-file "{excl_file}" '
+                    f'--result-file "{res_file}" '
+                    f'--timeout-s 150.0 '
+                    f'--execute --confirm GO2_WAYPOINT_PATROL',
+                    timeout=190.0,
+                    check=False,
+                )
+            finally:
+                self._stop_nav2()
 
         doc: dict[str, Any] = {}
         if res_file.is_file():
@@ -1572,9 +1597,12 @@ class LiveGo2RobotAdapter:
             return "CAMERA_STALE"
         if doc.get("reason") == "nav2_aborted_consecutive":
             return "RETRY_PATROL"
+        if used_scheme_b and res.returncode == 10:
+            # 方案 B 已在全部 3 个观察站完成 360° 零死角覆盖，直接确认清场，无需重复跑终点 scan360
+            return False
 
-        # 确定性 3 航点沿途未命中时：在当前安全北侧点执行 1 次 RL 360° 原地环视补盲，彻底消除西侧/对角漏扫
-        if self.motion_backend == "rl":
+        # 仅在回退 Nav2 传统 3 航点模式未命中时，在当前安全北侧点补 1 次 RL 360° 原地环视
+        if self.motion_backend == "rl" and not used_scheme_b:
             self._step_idx += 1
             scan_file = self.run_dir / f"step_{self._step_idx:02d}_scan360.json"
             print("[巡检 360° 补盲] 北侧 3 航点沿途未命中，当前安全点启动 RL 360° 原地环视补扫...", flush=True)
