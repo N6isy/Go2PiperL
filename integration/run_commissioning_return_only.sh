@@ -280,7 +280,7 @@ else
 fi
 DIRECT_RETURN_DONE=false
 if [[ "$RL_MODE" == true && "${GO2_RL_DIRECT_RETURN:-1}" != "0" ]]; then
-  echo "RL DIRECT-RETURN FAST PATH: checking straight-line map clearance for one-shot turn + straight drive + visual dock..."
+  echo "RL 统一四阶段返篮启动：几何捕获弧 (R=0.80m, +25°~+155°) + 单路连续视觉伺服 + 静止双帧收口..."
   /usr/bin/python3 "$SCRIPT_DIR/dashboard_telemetry.py" --stage return || true
   set +e
   env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_PROMPT_MODIFIER -u VIRTUAL_ENV \
@@ -292,8 +292,8 @@ if [[ "$RL_MODE" == true && "${GO2_RL_DIRECT_RETURN:-1}" != "0" ]]; then
       source "'$GO2_SETUP'"
       set -u
       export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}" ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"; [[ -z "${ROS_CYCLONE_URI:-}" ]] || export CYCLONEDDS_URI="$ROS_CYCLONE_URI"
-      exec /usr/bin/python3 "'$SCRIPT_DIR'/rl_chassis_actions.py" \
-        --mode direct-return-basket --execute --confirm AUTONOMOUS_BASKET_DOCK \
+      exec /usr/bin/python3 "'$SCRIPT_DIR'/basket_return_controller.py" \
+        --start-phase auto --execute --confirm AUTONOMOUS_BASKET_DOCK \
         --host "'$RGBD_HOST'" \
         --config "'$SCRIPT_DIR'/config/real_mission.local.yaml" \
         --stop-depth "'$BASKET_STOP_DEPTH'" \
@@ -304,12 +304,12 @@ if [[ "$RL_MODE" == true && "${GO2_RL_DIRECT_RETURN:-1}" != "0" ]]; then
   set -e
   tail -n 25 "$DOCKING_LOG"
   if [[ $direct_rc -eq 0 ]]; then
-    echo "RL DIRECT-RETURN SUCCEEDED: skipped Nav2 cold start; Go2 aligned and docked at basket."
+    echo "RL 统一返篮成功：已稳停在黄篮近沿投篮位。"
     DIRECT_RETURN_DONE=true
   elif [[ $direct_rc -eq 20 ]]; then
-    echo "RL DIRECT-RETURN FALLBACK (code=20): obstacle or map gate triggered; seamlessly falling back to Nav2 obstacle avoidance."
+    echo "RL 统一返篮遇到静态/未知障碍 (code=20)：无缝切入 Nav2 绕行至捕获弧后继续视觉收口。"
   else
-    echo "RL DIRECT-RETURN FAILED (status $direct_rc); Go2 stopped; no drop attempted." >&2
+    echo "RL 统一返篮失败 (status $direct_rc)；机器狗已停稳，不执行投篮。" >&2
     exit "$direct_rc"
   fi
 fi
@@ -452,8 +452,8 @@ if [[ "$RL_MODE" == true ]]; then
       source "'$GO2_SETUP'"
       set -u
       export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}" ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"; [[ -z "${ROS_CYCLONE_URI:-}" ]] || export CYCLONEDDS_URI="$ROS_CYCLONE_URI"
-      exec /usr/bin/python3 "'$SCRIPT_DIR'/rl_chassis_actions.py" \
-        --mode dock-basket --execute --confirm AUTONOMOUS_BASKET_DOCK \
+      exec /usr/bin/python3 "'$SCRIPT_DIR'/basket_return_controller.py" \
+        --start-phase acquire --execute --confirm AUTONOMOUS_BASKET_DOCK \
         --host "'$RGBD_HOST'" \
         --config "'$SCRIPT_DIR'/config/real_mission.local.yaml" \
         --stop-depth "'$BASKET_STOP_DEPTH'" \

@@ -34,8 +34,8 @@ drop_zone:
     frame_id: map
     x_m: 1.849
     y_m: -0.216
-    approach_standoff_m: 0.95
-    zone_handoff_radius_m: 1.08
+    approach_standoff_m: 0.82
+    zone_handoff_radius_m: 0.94
     target_handoff_radius_m: 0.32
     visual_zone_radius_m: 1.85
 

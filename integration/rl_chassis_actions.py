@@ -1306,163 +1306,39 @@ def _run_dock_basket(
 
 
 def _run_direct_return_basket(node, args: argparse.Namespace) -> int:
-    """M2 无障碍直线返篮快车道：一步原地对准篮心 -> 航向锁直线前进（实时激光+前视护栏）-> 视觉精停。
+    """统一四阶段返篮主入口（委托给 BasketReturnController，全程复用单路 RGB-D 闭环）。
 
-    若直线路径存在静态障碍或途中遭遇动态近障，返回专用退出码 20，由外层无缝回退 Nav2 绕障。
+    若直线路径存在静态障碍或途中遭遇未知动态障碍，返回专用退出码 20，由外层按需回退 Nav2 绕行至捕获弧。
     """
+    from basket_return_controller import BasketReturnController, load_return_config_from_yaml
     from open_trash.spatial_trash_memory import DEFAULT_MAP_YAML, OccupancyMapClearance
 
-    zone = load_basket_zone_from_yaml(args.config)
     map_yaml = Path(args.map_yaml) if getattr(args, "map_yaml", None) else DEFAULT_MAP_YAML
     if not map_yaml.is_file():
-        print(f"[RL DIRECT-RETURN] 静态地图不存在 ({map_yaml})，回退 Nav2 (code=20)", flush=True)
+        print(f"[RL 统一返篮] 静态地图不存在 ({map_yaml})，回退 Nav2 (code=20)", flush=True)
         return 20
     try:
         occ_map = OccupancyMapClearance(map_yaml)
     except Exception as exc:
-        print(f"[RL DIRECT-RETURN] 加载地图净空图失败 ({exc})，回退 Nav2 (code=20)", flush=True)
+        print(f"[RL 统一返篮] 加载地图净空图失败 ({exc})，回退 Nav2 (code=20)", flush=True)
         return 20
 
-    pose = node.wait_xyyaw("map", timeout_s=5.0)
-    if pose is None:
-        print("[RL DIRECT-RETURN] map->base TF 不可用，回退 Nav2 (code=20)", flush=True)
-        return 20
-
-    plan = plan_direct_basket_approach(
-        pose,
-        (zone.center_x_m, zone.center_y_m),
-        occ_map,
-        staging_standoff_m=1.15,
-        direct_dock_radius_m=1.25,
-        min_clearance_m=0.34,
+    cfg = load_return_config_from_yaml(
+        Path(args.config),
+        stop_depth_m=float(args.stop_depth),
+        final_advance_m=float(args.final_advance_m),
+        stop_bearing_deg=float(args.stop_bearing),
+        max_runtime_s=float(args.max_runtime),
     )
-    print(
-        f"[RL 直线返篮] 当前位姿=({pose[0]:.2f},{pose[1]:.2f},{math.degrees(pose[2]):+.1f}°) "
-        f"黄篮=({zone.center_x_m:.2f},{zone.center_y_m:.2f}) -> 策略={plan['mode']} "
-        f"先转向={plan['turn_deg']:+.1f}° 再直行={plan['drive_m']:.2f}m ({plan['reason']})",
-        flush=True,
+    ctrl = BasketReturnController(
+        node,
+        cfg,
+        occ_map=occ_map,
+        host=str(args.host),
+        port=int(args.port),
+        cam_timeout_s=float(args.timeout),
     )
-    if not plan["feasible"]:
-        return 20
-
-    # 1) 一步原地转向正对篮心（若 > 120° 分两段，确保一次对正 <= 8°）
-    for turn_round in range(1, 3):
-        cur_p = node.wait_xyyaw("map", timeout_s=3.0)
-        if cur_p is None:
-            return 20
-        tgt_yaw = compute_target_yaw_to_basket((cur_p[0], cur_p[1]), (zone.center_x_m, zone.center_y_m))
-        err_deg = math.degrees(normalize_angle_rad(tgt_yaw - cur_p[2]))
-        if abs(err_deg) <= 8.0:
-            break
-        ok_t, msg_t = node.execute_turn_deg(clamp(err_deg, -135.0, 135.0))
-        print(f"[RL 直线返篮-转向 {turn_round}] {msg_t}", flush=True)
-        if not ok_t:
-            return 4
-
-    # 2) 若需直行超过 0.15m，全程开启前视 RGB-D 黄篮/离地障碍防撞（剔除平地砖）+ 2D 激光三保险
-    if plan["mode"] == "TURN_AND_DRIVE" and float(plan["drive_m"]) > 0.15:
-        from basket_rgbd_detector import YellowBasketDetector
-        from camera_mount import CameraMount
-        from network_rgbd_source import TcpRgbdSource
-        import threading
-
-        abort_action = [""]
-        abort_reason = [""]
-        rgbd_lock = threading.Lock()
-        rgbd_stop = threading.Event()
-        rgbd_state: dict[str, Any] = {"ts": 0.0, "basket_near_m": None, "roi_min_m": None}
-        drive_detector = YellowBasketDetector()
-        drive_mount = CameraMount(forward_offset_m=0.179, lateral_offset_m=-0.009, height_m=0.399, pitch_down_deg=40.34)
-        drive_cam = TcpRgbdSource(
-            host=str(args.host),
-            port=int(args.port),
-            timeout_s=float(args.timeout),
-            allow_relay=True,
-        )
-
-        def _drive_rgbd_watch() -> None:
-            try:
-                drive_cam.start()
-                while not rgbd_stop.is_set():
-                    try:
-                        frame = drive_cam.read()
-                    except Exception:
-                        time.sleep(0.05)
-                        continue
-                    roi_d = compute_front_roi_min_depth_m(
-                        frame.aligned_depth_m,
-                        intrinsics=frame.intrinsics,
-                        camera_mount=drive_mount,
-                        min_obstacle_height_m=0.06,
-                    )
-                    obs = drive_detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
-                    b_near = (
-                        float(obs.near_depth_m)
-                        if (obs is not None and not getattr(obs, "narrow_side_fragment", False))
-                        else None
-                    )
-                    with rgbd_lock:
-                        rgbd_state["ts"] = time.monotonic()
-                        rgbd_state["basket_near_m"] = b_near
-                        rgbd_state["roi_min_m"] = roi_d
-            except Exception:
-                pass
-            finally:
-                try:
-                    drive_cam.stop()
-                except Exception:
-                    pass
-
-        rgbd_thread = threading.Thread(target=_drive_rgbd_watch, daemon=True)
-        rgbd_thread.start()
-        # 给相机 0.35s 首帧预热，避免首步盲走
-        time.sleep(0.35)
-
-        def _tri_guard_abort() -> str:
-            d_front = node.front_lidar_min_m(max_age_s=0.8)
-            cur_p2 = node.lookup_xyyaw("map")
-            dist_b = math.hypot(zone.center_x_m - cur_p2[0], zone.center_y_m - cur_p2[1]) if cur_p2 else 9.9
-            with rgbd_lock:
-                fresh = (time.monotonic() - float(rgbd_state["ts"])) <= 0.9
-                b_near = rgbd_state["basket_near_m"] if fresh else None
-                roi_d = rgbd_state["roi_min_m"] if fresh else None
-            act, reason = should_abort_direct_return_drive(
-                dist_basket_map_m=dist_b,
-                lidar_min_m=d_front,
-                basket_near_depth_m=b_near,
-                front_roi_depth_m=roi_d,
-            )
-            if act:
-                abort_action[0] = act
-                abort_reason[0] = reason
-                return reason
-            return ""
-
-        try:
-            ok_f, msg_f = node.execute_forward_m(
-                float(plan["drive_m"]),
-                timeout_s=max(15.0, float(plan["drive_m"]) / 0.14 + 6.0),
-                abort_fn=_tri_guard_abort,
-            )
-        finally:
-            rgbd_stop.set()
-            try:
-                drive_cam.stop()
-            except Exception:
-                pass
-            rgbd_thread.join(timeout=1.5)
-
-        print(f"[RL 直线返篮-直行] ok={ok_f} ({msg_f})", flush=True)
-        if not ok_f:
-            return 4
-        if abort_action[0] == "FALLBACK_NAV2":
-            print(f"[RL 直线返篮] {abort_reason[0]}，安全交回 Nav2 绕障 (code=20)", flush=True)
-            return 20
-        if abort_action[0] == "DOCK_HANDOFF":
-            print(f"[RL 直线返篮] {abort_reason[0]}", flush=True)
-
-    # 3) 已安全抵达篮前，无缝进入视觉精停收口
-    return _run_dock_basket(node, args)
+    return ctrl.run(start_phase="auto")
 
 
 def parse_args() -> argparse.Namespace:
