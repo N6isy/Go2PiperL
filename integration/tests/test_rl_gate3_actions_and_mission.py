@@ -322,10 +322,145 @@ def test_near_basket_fragment_suppressed_and_continuous_servo_law():
     st1, vx1, wz1, _ = rca.compute_continuous_basket_servo_cmd(0.75, 0.72, +10.0)
     assert st1 == "MOVE" and 0.10 <= vx1 <= 0.24 and wz1 < -0.05
 
-    # 3) 到达 0.32m、偏角 +3.0° -> 判 REACHED 一次性收口
-    st2, vx2, wz2, _ = rca.compute_continuous_basket_servo_cmd(0.32, 0.30, +3.0)
+    # 3) 到达 0.34m（<= 0.30 + 0.055 惯性余量）、偏角 +3.0° -> 判 REACHED 停稳交静止帧复核
+    st2, vx2, wz2, _ = rca.compute_continuous_basket_servo_cmd(0.34, 0.31, +3.0)
     assert st2 == "REACHED" and vx2 == 0.0 and wz2 == 0.0
 
     # 4) 安全深度 <= 0.20m -> 立即 SAFETY_STOP
     st3, vx3, wz3, _ = rca.compute_continuous_basket_servo_cmd(0.25, 0.19, +2.0)
     assert st3 == "SAFETY_STOP" and vx3 == 0.0 and wz3 == 0.0
+
+
+def test_run_dock_basket_continuous_servo_e2e_without_global_rclpy() -> None:
+    """回归真机 NameError('rclpy' is not defined) 并验证：连续巡航平滑到位 -> 停稳静止新帧复核 -> 精确终段收口。"""
+    import argparse
+    import time
+    import types
+
+    import numpy as np
+
+    class _SimEnv:
+        def __init__(self, *, jump_far_wall: bool = False) -> None:
+            self.x = 0.0
+            self.near_m = 0.72
+            self.brg_deg = +9.0
+            self.jump_far_wall = jump_far_wall
+            self.vel_cmds: list[tuple[float, float, float]] = []
+            self.forward_steps: list[float] = []
+            self.settled_count = 0
+
+    def _run_sim(jump_far_wall: bool) -> tuple[int, _SimEnv]:
+        env = _SimEnv(jump_far_wall=jump_far_wall)
+
+        class _FakeNode:
+            def is_ok(self) -> bool:
+                return True
+
+            def spin_once(self, timeout_sec: float = 0.02) -> None:
+                time.sleep(0.004)
+
+            def _check_rl_active_or_abort(self) -> bool:
+                return True
+
+            def lookup_xyyaw(self, parent: str):
+                return (env.x, 0.0, 0.0)
+
+            def wait_xyyaw(self, parent: str, timeout_s: float = 5.0):
+                return (env.x, 0.0, 0.0)
+
+            def publish_vel(self, vx: float, vy: float, wz: float) -> None:
+                env.vel_cmds.append((vx, vy, wz))
+                if vx > 0.0:
+                    step = vx * 0.09
+                    env.x += step
+                    env.near_m = max(0.28, env.near_m - step)
+                if abs(wz) > 1e-4:
+                    env.brg_deg += math.degrees(wz) * 0.35
+
+            def stop_and_settle(self, timeout_s: float = 1.6, hold_s: float = 0.25) -> bool:
+                env.settled_count += 1
+                # 模拟 Go2 收到 cmd_vel=0 后的迈步刹停惯性 (~0.04m)
+                if env.vel_cmds and env.vel_cmds[-1][0] == 0.0 and any(v[0] > 0 for v in env.vel_cmds[-3:]):
+                    env.x += 0.035
+                    env.near_m = max(0.28, env.near_m - 0.035)
+                return True
+
+            def execute_forward_m(self, distance_m: float, *, timeout_s: float = 15.0, abort_fn=None):
+                env.forward_steps.append(float(distance_m))
+                env.x += float(distance_m)
+                env.near_m = max(0.18, env.near_m - float(distance_m))
+                return True, f"rl_forward actual={distance_m:.3f}/{distance_m:.3f}m"
+
+            def execute_turn_deg(self, delta_deg: float, *, timeout_s: float = 14.0):
+                env.brg_deg -= float(delta_deg)
+                return True, f"rl_turn actual={delta_deg:+.1f}/{delta_deg:+.1f}deg"
+
+            def execute_reverse_m(self, distance_m: float, *, timeout_s: float = 15.0):
+                return True, f"rl_reverse actual={distance_m:.3f}/{distance_m:.3f}m"
+
+        class _FakeCam:
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def read(self):
+                time.sleep(0.005)
+                return types.SimpleNamespace(
+                    color_bgr=np.zeros((64, 64, 3), dtype=np.uint8),
+                    aligned_depth_m=np.zeros((64, 64), dtype=np.float32),
+                    intrinsics=None,
+                )
+
+        class _FakeDetector:
+            def detect(self, color_bgr, aligned_depth_m, intrinsics):
+                meas_d = env.near_m
+                if env.jump_far_wall and env.near_m <= 0.44:
+                    meas_d = 0.68  # 模拟镂空近壁掉深突跳测到远端后壁
+                return types.SimpleNamespace(
+                    bbox_xyxy=(10, 10, 54, 54),
+                    confidence=0.92,
+                    near_depth_m=meas_d,
+                    safety_depth_m=max(0.21, meas_d - 0.02),
+                    bearing_deg=env.brg_deg,
+                    narrow_side_fragment=False,
+                    clipped=False,
+                    mask=np.ones((64, 64), dtype=bool),
+                )
+
+        class _FakeDash:
+            def publish(self, payload) -> None:
+                pass
+
+        args = argparse.Namespace(
+            config=rca.DEFAULT_MISSION_YAML,
+            stop_depth=0.30,
+            final_advance_m=0.10,
+            stop_bearing=7.0,
+            max_runtime=15.0,
+            host="127.0.0.1",
+            port=5606,
+            timeout=1.0,
+        )
+        rc = rca._run_dock_basket(
+            _FakeNode(),
+            args,
+            cam_source=_FakeCam(),
+            basket_detector=_FakeDetector(),
+            dashboard_pub=_FakeDash(),
+            sample_warmup_s=0.01,
+        )
+        return rc, env
+
+    # 场景 A：正常从 0.72m (+9°) 连续视觉伺服走到 ~0.34m 刹停 -> 滑行至 ~0.305m -> 静止复核命中 DONE -> 精确执行 1 次终段前推
+    rc_ok, env_ok = _run_sim(jump_far_wall=False)
+    assert rc_ok == 0
+    assert any(vx > 0.10 for vx, _, _ in env_ok.vel_cmds), "应当实际进入连续视觉伺服发出平滑速度"
+    assert len(env_ok.forward_steps) == 1, "连续伺服停稳后必须经静止帧复核执行唯一 1 次精确终段收口，不重复盲推"
+    assert 0.08 <= env_ok.forward_steps[0] <= 0.14
+
+    # 场景 B：连续伺服逼近 <=0.44m 时近壁镂空掉深突跳 0.68m -> 立即 SAFETY_STOP 刹停，绝不再追加终段前推
+    rc_guard, env_guard = _run_sim(jump_far_wall=True)
+    assert rc_guard == 0
+    assert env_guard.forward_steps == [], "触发防跳深保护后必须立即停靠，不得再往前推"

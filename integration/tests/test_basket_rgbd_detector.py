@@ -79,3 +79,15 @@ def test_rejects_narrow_yellow_stripe_away_from_image_edge() -> None:
     cv2.rectangle(color, (360, 100), (429, 479), (0, 220, 255), -1)
     depth = np.full((480, 640), 0.55, dtype=np.float32)
     assert YellowBasketDetector().detect(color, depth, intrinsics()) is None
+
+
+def test_detects_angled_full_basket_seeing_both_near_and_inner_back_wall() -> None:
+    """回归实机 40° 下俯正对长方形大黄篮：同时拍到近壁 (0.68m) 与篮内远端黄色后壁 (1.12m) 时不得误拒识。"""
+    color = np.zeros((480, 640, 3), dtype=np.uint8)
+    cv2.rectangle(color, (170, 130), (470, 390), (0, 220, 255), -1)
+    depth = np.zeros((480, 640), dtype=np.float32)
+    depth[130:260, 170:471] = 1.12  # 篮内远端黄色后壁
+    depth[260:391, 170:471] = 0.68  # 篮筐近侧外壁
+    result = YellowBasketDetector().detect(color, depth, intrinsics())
+    assert result is not None
+    assert abs(result.near_depth_m - 0.68) < 1.0e-3

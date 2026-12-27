@@ -495,12 +495,13 @@ def compute_continuous_basket_servo_cmd(
     bearing_deg: float,
     *,
     stop_depth_m: float = 0.30,
+    lead_margin_m: float = 0.055,
     target_bearing_deg: float = 8.5,
     max_vx_mps: float = 0.24,
     min_vx_mps: float = 0.11,
     max_wz_rps: float = 0.36,
 ) -> tuple[str, float, float, str]:
-    """篮前连续视觉伺服单帧控制律：边平滑前进边实时纠偏航向，一口气到位。
+    """篮前连续视觉伺服单帧控制律：边平滑前进边实时纠偏航向，预留刹停惯性余量后交静止帧精确收口。
 
     返回 (status, vx, wz, reason)，status 为 'MOVE' | 'REACHED' | 'SAFETY_STOP' | 'NEED_TURN'。
     """
@@ -509,8 +510,9 @@ def compute_continuous_basket_servo_cmd(
     if abs(float(bearing_deg)) > 26.0:
         return "NEED_TURN", 0.0, 0.0, f"偏角 {bearing_deg:+.1f}° 超出连续跟踪范围，切原地对准"
     rem = float(near_depth_m) - float(stop_depth_m)
-    if rem <= 0.035 and abs(float(bearing_deg)) <= float(target_bearing_deg):
-        return "REACHED", 0.0, 0.0, f"连续视觉伺服到位 (near={near_depth_m:.3f}m, 偏角={bearing_deg:+.1f}°)"
+    eff_lead = max(0.030, float(lead_margin_m))
+    if rem <= eff_lead and abs(float(bearing_deg)) <= float(target_bearing_deg):
+        return "REACHED", 0.0, 0.0, f"连续视觉巡航到位 (near={near_depth_m:.3f}m, 偏角={bearing_deg:+.1f}°)，停稳做静止终段复核"
     # 航向比例纠偏（Go2 +yaw 左转，bearing_deg>0 表示目标在右侧需右转 -> wz<0；死区 ±2.0° 防微晃）
     brg = float(bearing_deg)
     if abs(brg) <= 2.0:
@@ -518,7 +520,7 @@ def compute_continuous_basket_servo_cmd(
     else:
         wz = clamp(-1.25 * math.radians(brg), -float(max_wz_rps), float(max_wz_rps))
     # 距离越近速度越柔，偏角较大时适当压低前速让车头顺畅回正
-    if rem <= 0.035:
+    if rem <= eff_lead:
         vx = 0.0
     else:
         raw_vx = clamp(0.55 * rem + 0.06, float(min_vx_mps), float(max_vx_mps))
@@ -614,6 +616,12 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             if (time.monotonic() - ts) > float(max_age_s):
                 return None
             return d
+
+        def is_ok(self) -> bool:
+            return bool(rclpy.ok())
+
+        def spin_once(self, timeout_sec: float = 0.02) -> None:
+            rclpy.spin_once(self, timeout_sec=max(0.0, float(timeout_sec)))
 
         def spin_for(self, sec: float) -> None:
             end = time.monotonic() + max(0.0, float(sec))
@@ -905,11 +913,15 @@ def _run_face_basket(node, args: argparse.Namespace) -> int:
     return 4
 
 
-def _run_dock_basket(node, args: argparse.Namespace) -> int:
-    from basket_rgbd_detector import YellowBasketDetector
-    from dashboard_telemetry import DashboardPublisher
-    from network_rgbd_source import TcpRgbdSource
-
+def _run_dock_basket(
+    node,
+    args: argparse.Namespace,
+    *,
+    cam_source: Any = None,
+    basket_detector: Any = None,
+    dashboard_pub: Any = None,
+    sample_warmup_s: float = 0.35,
+) -> int:
     zone = load_basket_zone_from_yaml(args.config)
     stop_depth_m = float(args.stop_depth)
     cfg = LookMoveConfig(
@@ -921,14 +933,29 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
         max_rounds=12,
         max_runtime_s=float(args.max_runtime),
     )
-    detector = YellowBasketDetector()
-    dashboard = DashboardPublisher()
-    cam = TcpRgbdSource(
-        host=str(args.host),
-        port=int(args.port),
-        timeout_s=float(args.timeout),
-        allow_relay=True,
-    )
+    if basket_detector is None:
+        from basket_rgbd_detector import YellowBasketDetector
+
+        detector = YellowBasketDetector()
+    else:
+        detector = basket_detector
+    if dashboard_pub is None:
+        from dashboard_telemetry import DashboardPublisher
+
+        dashboard = DashboardPublisher()
+    else:
+        dashboard = dashboard_pub
+    if cam_source is None:
+        from network_rgbd_source import TcpRgbdSource
+
+        cam = TcpRgbdSource(
+            host=str(args.host),
+            port=int(args.port),
+            timeout_s=float(args.timeout),
+            allow_relay=True,
+        )
+    else:
+        cam = cam_source
 
     import threading
 
@@ -961,7 +988,13 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                     time.sleep(0.05)
                     continue
                 rx_ts = time.monotonic()
-                obs = detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
+                try:
+                    obs = detector.detect(frame.color_bgr, frame.aligned_depth_m, frame.intrinsics)
+                except Exception as exc:
+                    with self.lock:
+                        self.error = f"detect {type(exc).__name__}: {exc}"
+                    time.sleep(0.03)
+                    continue
                 try:
                     dashboard.publish({
                         "kind": "basket",
@@ -998,7 +1031,7 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
     stream = _LiveBasketStream()
 
     def collect_basket_samples(count: int = 2, timeout_s: float = 2.6) -> list[TargetMeasurement]:
-        after_ts = time.monotonic() + 0.35
+        after_ts = time.monotonic() + max(0.0, float(sample_warmup_s))
         samples: list[TargetMeasurement] = []
         seen_frames = 0
         last_seq = -1
@@ -1013,9 +1046,9 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                 seen_frames += 1
                 if meas is not None:
                     samples.append(meas)
-                if len(samples) >= count or (seen_frames >= count + 2 and not samples):
+                if len(samples) >= count or (seen_frames >= count + 6 and not samples):
                     break
-            time.sleep(0.03)
+            time.sleep(0.02)
         return samples
 
     import re as _re
@@ -1028,8 +1061,27 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
             return f"live_safety_depth={m_live.safety_depth_m:.3f}m<=0.19m"
         return ""
 
-    def _run_continuous_visual_dock(initial_meas: TargetMeasurement) -> tuple[str, TargetMeasurement]:
-        """20Hz 连续视觉伺服：边平滑前进边实时纠偏航向，一口气走到篮前停稳（内置防撞与防镂空掉深保护）。"""
+    def _node_ok() -> bool:
+        fn = getattr(node, "is_ok", None)
+        return bool(fn()) if callable(fn) else True
+
+    def _node_spin(timeout_sec: float = 0.04) -> None:
+        fn = getattr(node, "spin_once", None)
+        if callable(fn):
+            fn(timeout_sec=timeout_sec)
+        else:
+            time.sleep(min(0.02, max(0.0, float(timeout_sec))))
+
+    def _measure_forward_from(p0: tuple[float, float, float] | None) -> float:
+        if p0 is None:
+            return 0.0
+        p1 = node.lookup_xyyaw("odom")
+        if p1 is None:
+            return 0.0
+        return max(0.0, float(compute_projected_forward_m((p0[0], p0[1]), (p1[0], p1[1]), p0[2])))
+
+    def _run_continuous_visual_dock(initial_meas: TargetMeasurement) -> tuple[str, TargetMeasurement, float]:
+        """20Hz 连续视觉伺服：边平滑前进边实时纠偏航向，预留刹停惯性余量后停稳交静止帧精确收口。"""
         print(
             f"[RL 篮前连续伺服] 启动连续视觉靠近 (初始 near={initial_meas.near_depth_m:.3f}m, 偏角={initial_meas.bearing_deg:+.1f}°)",
             flush=True,
@@ -1040,9 +1092,9 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
         last_seen_t = time.monotonic()
         last_log_t = 0.0
         servo_deadline = time.monotonic() + min(22.0, max(8.0, float(initial_meas.near_depth_m) / 0.10 + 5.0))
-        while time.monotonic() < servo_deadline and rclpy.ok():
+        while time.monotonic() < servo_deadline and _node_ok():
             if not node._check_rl_active_or_abort():
-                return "ABORTED", last_good_meas
+                return "ABORTED", last_good_meas, _measure_forward_from(p0)
             with stream.lock:
                 ts = stream.last_ts
                 m_cur = stream.last_meas
@@ -1057,7 +1109,7 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                         f"[RL 篮前连续伺服-防跳深] 最小近沿={min_seen_near:.3f}m 突跳至 {m_cur.near_depth_m:.3f}m -> 立即停稳防撞篮",
                         flush=True,
                     )
-                    return "SAFETY_STOP", last_good_meas
+                    return "SAFETY_STOP", last_good_meas, _measure_forward_from(p0)
                 if float(m_cur.near_depth_m) < min_seen_near:
                     min_seen_near = float(m_cur.near_depth_m)
                 last_good_meas = m_cur
@@ -1066,18 +1118,19 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                     m_cur.safety_depth_m,
                     m_cur.bearing_deg,
                     stop_depth_m=stop_depth_m,
+                    lead_margin_m=0.055,
                     target_bearing_deg=max(float(args.stop_bearing), 8.5),
                 )
                 if st_cmd in ("REACHED", "SAFETY_STOP"):
                     node.publish_vel(0.0, 0.0, 0.0)
                     node.stop_and_settle()
                     print(f"[RL 篮前连续伺服] {why}", flush=True)
-                    return st_cmd, m_cur
+                    return st_cmd, m_cur, _measure_forward_from(p0)
                 if st_cmd == "NEED_TURN":
                     node.publish_vel(0.0, 0.0, 0.0)
                     node.stop_and_settle()
                     print(f"[RL 篮前连续伺服] {why}", flush=True)
-                    return "HANDOFF_DISCRETE", m_cur
+                    return "HANDOFF_DISCRETE", m_cur, _measure_forward_from(p0)
                 node.publish_vel(vx, 0.0, wz)
                 if (now_m - last_log_t) >= 0.8:
                     last_log_t = now_m
@@ -1091,26 +1144,25 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                     node.publish_vel(0.0, 0.0, 0.0)
                     node.stop_and_settle()
                     print("[RL 篮前连续伺服] 连续 0.85s 未见黄篮，安全停稳交回离散对准", flush=True)
-                    return "HANDOFF_DISCRETE", last_good_meas
+                    return "HANDOFF_DISCRETE", last_good_meas, _measure_forward_from(p0)
                 node.publish_vel(0.0, 0.0, 0.0)
-            # 额外位移硬封顶：连续伺服总前移不超过初始距离 + 0.15m，绝不无限前冲
+            # 额外位移硬封顶：连续伺服总前移不超过初始距离 - stop_depth + 0.12m，绝不无限前冲
             if p0 is not None:
-                p_now = node.lookup_xyyaw("odom")
-                if p_now is not None:
-                    prog_m = compute_projected_forward_m((p0[0], p0[1]), (p_now[0], p_now[1]), p0[2])
-                    if prog_m >= max(0.30, float(initial_meas.near_depth_m) - stop_depth_m + 0.18):
-                        node.publish_vel(0.0, 0.0, 0.0)
-                        node.stop_and_settle()
-                        print(f"[RL 篮前连续伺服] 已达安全位移上限 ({prog_m:.2f}m)，停稳复核", flush=True)
-                        return "HANDOFF_DISCRETE", last_good_meas
-            rclpy.spin_once(node, timeout_sec=0.04)
+                prog_m = _measure_forward_from(p0)
+                if prog_m >= max(0.25, float(initial_meas.near_depth_m) - stop_depth_m + 0.12):
+                    node.publish_vel(0.0, 0.0, 0.0)
+                    node.stop_and_settle()
+                    print(f"[RL 篮前连续伺服] 已达安全位移上限 ({prog_m:.2f}m)，停稳复核", flush=True)
+                    return "HANDOFF_DISCRETE", last_good_meas, prog_m
+            _node_spin(timeout_sec=0.04)
         node.publish_vel(0.0, 0.0, 0.0)
         node.stop_and_settle()
-        return "HANDOFF_DISCRETE", last_good_meas
+        return "HANDOFF_DISCRETE", last_good_meas, _measure_forward_from(p0)
 
     stream.start()
     started = time.monotonic()
     map_turn_attempted = False
+    continuous_servo_done = False
     search_steps = (35.0, -70.0, -55.0, -55.0, -55.0, -55.0, -55.0)
     search_idx = 0
     last_fwd_prev_near: float | None = None
@@ -1149,33 +1201,23 @@ def _run_dock_basket(node, args: argparse.Namespace) -> int:
                     print("RL DOCK CONVERGED OK", flush=True)
                     return 0
 
-                # 一旦清晰看到黄篮且偏角在 ±20° 内、距篮 > 0.34m，直接启动连续视觉伺服一口气平滑到位（消灭走走停停）
-                if abs(meas.bearing_deg) <= 20.0 and meas.near_depth_m > (stop_depth_m + 0.035):
+                # 中远段（距篮 > stop_depth + 0.10m 且偏角 <= 22°）启用一次连续视觉伺服平滑巡航到位；
+                # 刹停后强制走下一轮静止新鲜帧复核 DONE 与 final_step，彻底避免运动帧延迟叠加刹停惯性过冲。
+                if (
+                    not continuous_servo_done
+                    and abs(meas.bearing_deg) <= 22.0
+                    and meas.near_depth_m > (stop_depth_m + 0.10)
+                ):
+                    continuous_servo_done = True
                     search_idx = 0
-                    c_status, c_meas = _run_continuous_visual_dock(meas)
+                    c_status, c_meas, actual_servo_m = _run_continuous_visual_dock(meas)
                     if c_status == "ABORTED":
                         return 6
                     if c_status == "SAFETY_STOP":
                         print("RL DOCK CONVERGED OK", flush=True)
                         return 0
-                    if c_status == "REACHED":
-                        final_step = compute_final_blind_advance_m(
-                            c_meas.near_depth_m,
-                            stop_depth_m,
-                            float(args.final_advance_m),
-                            lock_rebound_comp_m=0.0,
-                        )
-                        if final_step > 0.005:
-                            print(f"[RL 篮前终段收口] +{final_step:.3f}m", flush=True)
-                            ok_f, msg_f = node.execute_forward_m(final_step, timeout_s=14.0, abort_fn=_live_basket_near_abort)
-                            print(f"[RL 篮前终段结果] ok={ok_f} ({msg_f})", flush=True)
-                            if not ok_f:
-                                return 6
-                        print("RL DOCK CONVERGED OK", flush=True)
-                        return 0
-                    # HANDOFF_DISCRETE：继续外层离散静止复核一轮
                     last_fwd_prev_near = meas.near_depth_m
-                    last_fwd_actual_m = max(0.0, meas.near_depth_m - c_meas.near_depth_m)
+                    last_fwd_actual_m = max(actual_servo_m, max(0.0, meas.near_depth_m - c_meas.near_depth_m))
                     continue
 
             action = plan_next_look_move_action(meas, cfg)

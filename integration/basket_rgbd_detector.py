@@ -34,7 +34,8 @@ class BasketDetectorConfig:
     minimum_depth_m: float = 0.10
     maximum_depth_m: float = 3.0
     minimum_depth_pixels: int = 80
-    maximum_depth_spread_m: float = 0.35
+    # 46x33cm 长方形黄篮在 40° 下俯正对/斜向拍摄时会同时拍到近侧外壁与篮内远端后壁（跨度约 0.40~0.52m）
+    maximum_depth_spread_m: float = 0.58
 
 
 @dataclass(frozen=True, slots=True)
