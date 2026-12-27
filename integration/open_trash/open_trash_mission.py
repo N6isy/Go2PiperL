@@ -502,6 +502,10 @@ class OpenTrashMissionController:
         return self.ledger
 
 
+class PreflightBlockedError(RuntimeError):
+    """实机启动前安全/定位门禁未通过（直接输出清晰中文提示，不打印冗余 Python Traceback）。"""
+
+
 class LiveGo2RobotAdapter:
     """真机适配器：零改动复用既有冻结脚本（go2_posture / go2_look_move_object / patrol_waypoint_runner / run_commissioning_return_only / run_go2.sh）。"""
 
@@ -777,11 +781,20 @@ class LiveGo2RobotAdapter:
                 timeout=25.0,
             )
         if check_localization:
-            self._run_ros_bash(
+            loc_res = self._run_ros_bash(
                 f'/usr/bin/python3 "{INTEGRATION_DIR / "check_return_localization.py"}"',
-                check=True,
+                check=False,
                 timeout=25.0,
             )
+            loc_out = ((loc_res.stdout or "") + "\n" + (loc_res.stderr or "")).strip()
+            if loc_res.returncode != 0:
+                if loc_out:
+                    print(loc_out, flush=True)
+                raise PreflightBlockedError(
+                    "地图定位未就绪或尚未在 RViz 点击 '2D Pose Estimate' 对齐初始位姿，已安全阻止发车。"
+                )
+            if loc_res.stdout:
+                print(loc_res.stdout.strip(), flush=True)
         print("[OPEN-TRASH 预检 2/4] 启动/复用板端双相机与监看台 (:5606 中继)...", flush=True)
         pre_st = self._read_state(max_age_s=2.5)
         pre_front_ok = bool(pre_st and pre_st.get("camera_ok") is True)
@@ -1733,6 +1746,19 @@ def main() -> int:
     try:
         adapter.preflight(check_localization=live_exec)
         ledger = ctrl.run()
+    except PreflightBlockedError as exc:
+        ctrl.ledger["status"] = "stopped"
+        ctrl.ledger["phase"] = "STOPPED"
+        ctrl.ledger["phase_label"] = "预检阻断"
+        ctrl.ledger["phase_note"] = str(exc)[:200]
+        ctrl.ledger["stop_reason"] = "PREFLIGHT_BLOCKED"
+        ctrl.ledger["abort_detail"] = str(exc)[:400]
+        try:
+            ctrl._save_ledger()
+        except Exception:
+            pass
+        print(f"[开放世界任务预检阻断] {exc}", file=sys.stderr, flush=True)
+        return 2
     except BaseException as exc:
         if live_exec and adapter.motion_backend == "rl":
             try:

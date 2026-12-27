@@ -308,7 +308,15 @@ cmd_stand() {
   run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli stand"
   sleep 2
   run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/rl_locomotion_bridge.py\" --cli status"
-  echo "✅ [stand 完成] 请确认 RViz 实时激光点云与 lab_full_v1 墙体对齐后，执行 ./go2piper.sh run 1"
+  echo "[stand] 正在等待 2.5s 激光刷新并自动检测地图定位状态..."
+  if loc_out="$(run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/check_return_localization.py\" --timeout 3.5" 2>&1)"; then
+    echo "✅ [stand & 定位完成] $(printf '%s\n' "$loc_out" | tail -n 1)"
+    echo "👉 可直接运行任务: ./go2piper.sh run 1 （或 run 3 / run 4）"
+  else
+    echo "⚠️  [stand 已完成，但还需在 RViz 确认一次初始定位]："
+    printf '%s\n' "$loc_out" | grep -E "定位门禁阻断|RETURN LOCALIZATION" | sed 's/^/   /' || true
+    echo "👉 请在 RViz 顶部点击绿色 '2D Pose Estimate' 箭头将激光轮廓与墙体对齐后，再执行 ./go2piper.sh run"
+  fi
 }
 
 cmd_lie() {
@@ -341,6 +349,22 @@ cmd_run() {
     echo "👉 请先运行: ./go2piper.sh stand" >&2
     echo "   确认 RViz 激光刷新对齐后，再运行: ./go2piper.sh run ${target_arg}" >&2
     exit 2
+  fi
+
+  local is_dry_run=false arg
+  for arg in "$@"; do
+    [[ "$arg" != "--dry-run" ]] || is_dry_run=true
+  done
+  if [[ "$is_dry_run" == false && "${GO2_SKIP_CLI_LOC_PRECHECK:-0}" != "1" ]]; then
+    echo "[run] 预检地图定位与 RViz 初始位姿对齐状态..."
+    local loc_out=""
+    if ! loc_out="$(run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/check_return_localization.py\" --timeout 4.0" 2>&1)"; then
+      echo "❌ [启动阻断：地图定位尚未对齐确认]" >&2
+      printf '%s\n' "$loc_out" | grep -E "定位门禁阻断|RETURN LOCALIZATION" | sed 's/^/  /' >&2 || printf '  %s\n' "$loc_out" >&2
+      echo "👉 操作步骤：打开 RViz（若窗口关闭可运行 ./go2piper.sh rviz）-> 点击顶部绿色 '2D Pose Estimate' 箭头 -> 在地图上按机器狗真实位置与朝向拉箭头使激光与黑色墙体重合 -> 重新运行 ./go2piper.sh run ${target_arg}" >&2
+      exit 2
+    fi
+    echo "  ✅ $(printf '%s\n' "$loc_out" | tail -n 1)"
   fi
 
   echo "[run] 启动开放世界抓取任务 (backend=rl, target_count=${target_count})..."
@@ -413,6 +437,13 @@ PYEOF
   echo "[PiPER-L 贴背安全联锁]"
   if "$SYSTEM_PY" "$REPO_ROOT/integration/piper_return_guard.py" --check-piper-carry 2>&1 | sed 's/^/  /'; then
     :
+  fi
+
+  echo "[地图定位状态 (Domain ${RL_DOMAIN_ID})]"
+  if loc_st="$(run_in_rl_domain "\"$SYSTEM_PY\" \"$REPO_ROOT/integration/check_return_localization.py\" --timeout 2.0" 2>&1)"; then
+    echo "  ✅ $(printf '%s\n' "$loc_st" | tail -n 1)"
+  else
+    printf '%s\n' "$loc_st" | grep -E "定位门禁阻断|RETURN LOCALIZATION" | sed 's/^/  ⚠️  /' || echo "  ⚠️  定位未就绪"
   fi
 
   echo "[监看台 & 视觉服务]"

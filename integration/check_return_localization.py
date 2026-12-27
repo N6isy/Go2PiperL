@@ -100,6 +100,37 @@ class Check(Node):
             return None
         return x, y, yaw_deg
 
+    def diagnose_cn(self) -> str:
+        """返回定位门禁未通过的具体中文分项原因与操作指引。"""
+        now_m = time.monotonic()
+        scan_pubs = self.count_publishers("/scan")
+        pose_pubs = self.count_publishers("/pose")
+        scan_fresh = self.scan_at > 0.0 and (now_m - self.scan_at) <= 1.5
+        match_fresh = self.match_at > 0.0 and (now_m - self.match_at) <= 1.5
+
+        raw_xyyaw = ""
+        try:
+            tr = self.buffer.lookup_transform("map", "base", Time(), timeout=Duration(seconds=0.05))
+            q = tr.transform.rotation
+            yd = math.degrees(math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
+            raw_xyyaw = f"（当前 SLAM 粗估位姿: x={tr.transform.translation.x:+.2f}m, y={tr.transform.translation.y:+.2f}m, yaw={yd:+.1f}°）"
+        except Exception:
+            raw_xyyaw = ""
+
+        reasons: list[str] = []
+        if scan_pubs != 1 or not scan_fresh:
+            reasons.append(f"/scan 激光未实时刷新 (发布者={scan_pubs}, fresh={scan_fresh}) —— 请确认 Go2 已起立进入 RL_ACTIVE 且 T2 雷达中继在线")
+        if pose_pubs != 1 or not match_fresh:
+            reasons.append(f"/pose SLAM 匹配未实时刷新 (发布者={pose_pubs}, fresh={match_fresh}) —— 请检查 T4 定位栈是否正常运行")
+        if not self.initial_pose_seen:
+            reasons.append(
+                f"本次定位会话尚未确认初始位姿 (initial_pose_seen=False){raw_xyyaw} —— "
+                "机器狗当前不在默认起点脚印 (±0.35m/±10°) 内，请在 RViz 顶部点击绿色 '2D Pose Estimate' 箭头，在地图上拉动箭头使激光点云与墙体对齐"
+            )
+        if not reasons:
+            reasons.append("map->odom 或 odom->base TF 坐标变换超时 (>2.0s)")
+        return "；".join(reasons)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -135,6 +166,7 @@ def main():
         print("RETURN LOCALIZATION UNAVAILABLE: keep the saved-map localization "
               "running; wait for fixed-start scan matching, or set the actual "
               "initial pose in RViz when starting elsewhere")
+        print(f"[定位门禁阻断] {node.diagnose_cn()}")
         if expected is not None:
             print("FIXED START REQUIRED: current live pose must match the marked boot footprint; "
                   "a previous localization session elsewhere is not a valid fixed start")

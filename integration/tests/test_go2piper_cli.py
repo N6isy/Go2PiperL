@@ -93,3 +93,52 @@ def test_operator_manual_synced_with_m0_m4_and_cli():
         "--rl",
     ):
         assert token in manual, f"操作手册缺少关键最新说明: {token}"
+
+
+def test_preflight_localization_failure_emits_clear_chinese_without_traceback(tmp_path, monkeypatch):
+    """验证定位门禁未通过时原样输出中文指引并抛出 PreflightBlockedError，绝不静默吞掉诊断信息。"""
+    from integration.open_trash import open_trash_mission as otm
+
+    state_file = tmp_path / "rl_state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "tel_fresh": True,
+                "wall_ts": time.time(),
+                "fsm": 2,
+                "fsm_name": "RL_ACTIVE",
+                "max_temp": 30.0,
+                "soc": 90.0,
+                "power_v": 30.2,
+                "tilt_deg": 2.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GO2_RL_BRIDGE_STATE_FILE", str(state_file))
+    adapter = otm.LiveGo2RobotAdapter(
+        run_dir=tmp_path,
+        detector_state_file=tmp_path / "det.json",
+        go2_setup=Path("/bin/true"),
+        mission_yaml=REPO_ROOT / "integration" / "config" / "real_mission.local.yaml",
+        dev_yoloe_wrist_url="http://127.0.0.1:18875/infer_wrist",
+        prompts_list=["yellow cube"],
+        motion_backend="rl",
+        execute=True,
+    )
+    monkeypatch.setattr(
+        adapter,
+        "_run_ros_bash",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            args=["bash"],
+            returncode=2,
+            stdout="[定位门禁阻断] 本次定位会话尚未确认初始位姿 (initial_pose_seen=False) —— 请在 RViz 点击 2D Pose Estimate\n",
+            stderr="",
+        ),
+    )
+    try:
+        adapter.preflight(check_localization=True)
+    except otm.PreflightBlockedError as exc:
+        assert "2D Pose Estimate" in str(exc)
+    else:
+        raise AssertionError("定位未就绪时必须抛出 PreflightBlockedError")
