@@ -411,7 +411,7 @@ class OpenTrashMissionController:
             t_disp = f"{entry.id} · {trash_cn(entry.label)}"
             cycle_t0 = time.monotonic()
             self.ledger["total_attempts"] = int(self.ledger["total_attempts"]) + 1
-            self._set_phase("APPROACH", f"视觉对准与靠近 · {t_disp}", f"已锁定 {t_disp}，正在精细对准并走近至 0.35m 抓取位…", current_target=t_disp, new_cycle=True)
+            self._set_phase("APPROACH", f"视觉对准与靠近 · {t_disp}", f"已锁定 {t_disp}，正在精细对准并走近至 0.42m 抓取位…", current_target=t_disp, new_cycle=True)
 
             # 1) 标记 IN_PROGRESS + 静止刷新锚点 + 激活 3D 实例锁 -> 靠近精停 -> 释放锁
             self.memory.set_status(entry.id, "IN_PROGRESS")
@@ -443,16 +443,26 @@ class OpenTrashMissionController:
                 self.memory.record_attempt_failure(entry.id, force_skip=False)
                 continue
 
-            # 2) 趴下 + 板端 auto_geometry 通用抓取
+            # 2) 趴下 + 板端 auto_geometry 通用抓取（若因过近顶到狗头下巴，2 秒直退 0.10m 后原地重抓 1 次）
             self._set_phase("LIE_GRASP", f"卧倒并抓取 · {t_disp}", f"Go2 已到达 {t_disp} 前方，正在缓趴并由 PiPER-L 执行 6-DoF 抓取…", current_target=t_disp)
             self.adapter.lie_down()
             pick = self.adapter.execute_grasp(entry)
+            if not pick.success and pick.error_code == "HEAD_COLLISION_TOO_CLOSE":
+                print(
+                    f"[近距直退重抓] {t_disp} 距狗头过近触发 FCL 碰撞保护，起立温和直退 0.10m 后原地重抓 1 次...",
+                    flush=True,
+                )
+                self._set_phase("LIE_GRASP", f"直退拉开净空重抓 · {t_disp}", f"{t_disp} 距狗头偏近，正在起立温和直退 0.10m 后原地重抓…", current_target=t_disp)
+                self.adapter.stand_up()
+                self.adapter.back_off_from_basket(0.10)
+                self.adapter.lie_down()
+                pick = self.adapter.execute_grasp(entry)
             if not pick.success:
                 if pick.error_code == "ARM_NOT_STOWED":
                     # 机械臂未确认收回贴背位：严禁起立！保持趴卧安全停机
                     self.memory.record_attempt_failure(entry.id, force_skip=True)
                     return self._finish_with_safe_posture("ARM_NOT_STOWED_SAFE_STOP")
-                ungraspable = pick.error_code in ("OBJECT_TOO_WIDE", "DEPTH_INSUFFICIENT")
+                ungraspable = pick.error_code in ("OBJECT_TOO_WIDE", "DEPTH_INSUFFICIENT", "HEAD_COLLISION_TOO_CLOSE")
                 self.memory.record_attempt_failure(entry.id, force_skip=ungraspable)
                 self._set_phase("PATROL", "抓取未成 · 恢复起立继续搜索", f"{t_disp} 抓取失败({pick.error_code})，已确认机械臂贴背并起立…", current_target=t_disp)
                 self.adapter.stand_up()
@@ -1484,7 +1494,7 @@ class LiveGo2RobotAdapter:
                 f'{lock_arg}'
                 f'--result-file "{res_file}" '
                 f'--mission-yaml "{self.mission_yaml}" '
-                f'--final-body-x 0.350 '
+                f'--final-body-x 0.420 '
                 f'--hint-body-x {anchor_body_xyz[0]:.3f} --hint-body-y {anchor_body_xyz[1]:.3f} '
                 f'--execute --confirm GO2_OBJECT_LOOK_MOVE',
                 timeout=80.0,
@@ -1552,6 +1562,8 @@ class LiveGo2RobotAdapter:
             err_code = "OBJECT_TOO_WIDE"
         elif "DEPTH_INSUFFICIENT" in out_all:
             err_code = "DEPTH_INSUFFICIENT"
+        elif "go2_official_head_lower" in out_all or "go2_official_head_upper" in out_all:
+            err_code = "HEAD_COLLISION_TOO_CLOSE"
         tail = [ln.strip() for ln in out_all.splitlines() if ln.strip()][-6:]
         print(
             f"[GRASP FAILED] {entry.id}({entry.label}) rc={rc} err={err_code}: "

@@ -464,3 +464,103 @@ def test_run_dock_basket_continuous_servo_e2e_without_global_rclpy() -> None:
     rc_guard, env_guard = _run_sim(jump_far_wall=True)
     assert rc_guard == 0
     assert env_guard.forward_steps == [], "触发防跳深保护后必须立即停靠，不得再往前推"
+
+
+def test_head_collision_backoff_retry_and_final_body_x_042(tmp_path) -> None:
+    """验证统一 --final-body-x 0.420 及遇到 go2_official_head_lower 过近碰撞时的 0.10m 直退原地重抓闭环。"""
+    from integration.open_trash import open_trash_mission as otm
+    from integration.open_trash.spatial_trash_memory import SpatialTrashMemory, TrashMemoryEntry
+
+    src = (REPO_ROOT / "integration" / "open_trash" / "open_trash_mission.py").read_text(encoding="utf-8")
+    assert "--final-body-x 0.420" in src
+
+    class _FakeAdapter:
+        def __init__(self, outcomes: list[otm.PickOutcome]) -> None:
+            self.outcomes = list(outcomes)
+            self.events: list[str] = []
+            self._gave_target = False
+
+        def get_robot_pose_xyyaw(self):
+            return (0.5, 0.5, 0.0)
+
+        def run_patrol_sweep(self, memory):
+            if self._gave_target:
+                return False
+            self._gave_target = True
+            e = TrashMemoryEntry(
+                id="T01",
+                label="banana",
+                map_x=1.2,
+                map_y=0.5,
+                status="CONFIRMED",
+                static_obs_count=3,
+            )
+            memory.entries.append(e)
+            return e, (0.70, 0.0, 0.05)
+
+        def approach_locked_target(self, entry, anchor_body_xyz, lock_file):
+            self.events.append("approach")
+            return True
+
+        def lie_down(self):
+            self.events.append("lie_down")
+
+        def stand_up(self):
+            self.events.append("stand_up")
+
+        def back_off_from_basket(self, dist_m: float):
+            self.events.append(f"back_off({dist_m:.2f})")
+
+        def execute_grasp(self, entry):
+            self.events.append("grasp")
+            return self.outcomes.pop(0)
+
+        def return_and_drop(self, memory):
+            self.events.append("return_and_drop")
+            return True
+
+    # 场景 1：首抓报 HEAD_COLLISION_TOO_CLOSE -> 起立直退 0.10m -> 趴下重抓成功 -> 返篮计件
+    mem1 = SpatialTrashMemory(persist_path=tmp_path / "mem1.json")
+    ad1 = _FakeAdapter([
+        otm.PickOutcome(success=False, error_code="HEAD_COLLISION_TOO_CLOSE"),
+        otm.PickOutcome(success=True, grasp_mode_used="solid_antipodal"),
+    ])
+    ctrl1 = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "run1",
+        memory=mem1,
+        occ_map=None,
+        adapter=ad1,
+        target_count=1,
+    )
+    ledger1 = ctrl1.run()
+    assert ledger1["collected_count"] == 1
+    assert ledger1["stop_reason"] == "TARGET_COUNT_REACHED"
+    assert ad1.events == [
+        "approach",
+        "lie_down",
+        "grasp",
+        "stand_up",
+        "back_off(0.10)",
+        "lie_down",
+        "grasp",
+        "stand_up",
+        "return_and_drop",
+    ]
+
+    # 场景 2：直退重抓仍遇 ARM_NOT_STOWED -> 严禁起立，直接安全停机
+    mem2 = SpatialTrashMemory(persist_path=tmp_path / "mem2.json")
+    ad2 = _FakeAdapter([
+        otm.PickOutcome(success=False, error_code="HEAD_COLLISION_TOO_CLOSE"),
+        otm.PickOutcome(success=False, error_code="ARM_NOT_STOWED"),
+    ])
+    ctrl2 = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "run2",
+        memory=mem2,
+        occ_map=None,
+        adapter=ad2,
+        target_count=1,
+    )
+    ledger2 = ctrl2.run()
+    assert ledger2["collected_count"] == 0
+    assert ledger2["stop_reason"] == "ARM_NOT_STOWED_SAFE_STOP"
+    assert ad2.events[-1] == "grasp"
