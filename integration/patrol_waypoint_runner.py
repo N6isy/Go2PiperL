@@ -62,14 +62,36 @@ class PatrolWaypoint:
     sweep_yaws_deg: tuple[float, ...] = ()
 
 
-# 3.95m x 1.80m 实验室场地确定性 4 视点（全部带有效位移适配 use_rotate_to_heading=false 的 RPP 控制器，
-# 均经 lab_full_v1.pgm 校验自由空间且距黄篮 > 0.95m，不发同坐标零位移原地旋转目标）
+# 3.95m x 1.80m 实验室场地确定性 3 视点（全部位于场地北侧安全带 y>=0.90m，
+# 距黄篮 (1.849, -0.216) 均 >= 1.25m，彻底消除南侧航点逼近黄篮风险）
 DEFAULT_LAB_WAYPOINTS: tuple[PatrolWaypoint, ...] = (
-    PatrolWaypoint("WP1_left", 0.75, 0.85, 15.0, ()),
-    PatrolWaypoint("WP2_mid_north", 1.90, 0.95, 0.0, ()),
-    PatrolWaypoint("WP3_right", 3.05, 0.80, -35.0, ()),
-    PatrolWaypoint("WP4_south_sweep", 2.45, 0.55, -150.0, ()),
+    PatrolWaypoint("WP1_left", 0.75, 0.90, 15.0, ()),
+    PatrolWaypoint("WP2_mid_north", 1.90, 1.05, 0.0, ()),
+    PatrolWaypoint("WP3_right", 3.05, 0.90, -35.0, ()),
 )
+
+
+def should_abort_patrol_near_basket(
+    robot_pose_xyyaw: tuple[float, float, float] | None,
+    site_cfg: PatrolSiteConfig,
+    *,
+    guard_radius_m: float = 0.78,
+) -> tuple[bool, str]:
+    """巡检行进 20Hz 黄篮防撞硬护栏：机器狗进入黄篮 0.78m 警戒圈且车头朝向黄篮半球时立即急停切航点。"""
+    if robot_pose_xyyaw is None:
+        return False, ""
+    rx, ry, ryaw = float(robot_pose_xyyaw[0]), float(robot_pose_xyyaw[1]), float(robot_pose_xyyaw[2])
+    bx, by = site_cfg.basket_center_xy
+    dist = math.hypot(bx - rx, by - ry)
+    if dist > float(guard_radius_m):
+        return False, ""
+    if dist <= 0.62:
+        return True, f"巡检底盘距黄篮仅 {dist:.2f}m <= 0.62m，强制急停防撞篮"
+    ang_to_basket = math.atan2(by - ry, bx - rx)
+    cos_align = math.cos(normalize_angle_rad(ang_to_basket - ryaw))
+    if cos_align > -0.15:
+        return True, f"巡检底盘逼近黄篮 ({dist:.2f}m <= {guard_radius_m:.2f}m, 朝向趋近)，立即急停切安全北侧航点"
+    return False, ""
 
 
 def load_patrol_site_config(
@@ -935,6 +957,11 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                 fast_first_abort = False
                 while time.monotonic() < leg_deadline and rclpy.ok():
                     rclpy.spin_once(node, timeout_sec=0.04)
+                    near_b, near_reason = should_abort_patrol_near_basket(get_map_pose(), site_cfg)
+                    if near_b:
+                        print(f"[巡检黄篮防撞] {near_reason} -> 取消航点 {label} 切换下一安全航点", flush=True)
+                        emergency_brake_now(goal_handle)
+                        break
                     hit = poll_detector()
                     if hit is not None:
                         print(

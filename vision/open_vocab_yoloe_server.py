@@ -506,6 +506,38 @@ class OpenVocabYoloeEngine:
                     tta_rotation = rot_name
                     break
 
+            # 近距大物体特写兜底（例如 +12.5cm 拍白瓷大碗满屏只剩碗弧）：降阈值 + 同义词补检 1 次
+            if not kept:
+                closeup_synonyms: dict[str, list[str]] = {
+                    "bowl": ["bowl", "white bowl", "ceramic bowl", "dish", "cup"],
+                    "banana": ["banana", "yellow banana", "fruit"],
+                    "zucchini": ["zucchini", "cucumber", "green vegetable"],
+                    "crumpled paper ball": ["crumpled paper ball", "paper ball", "white paper", "tissue"],
+                    "yellow cube": ["yellow cube", "yellow block", "cube"],
+                }
+                syn_list = closeup_synonyms.get(prompt.lower(), [prompt])
+                syn_set = set(syn_list)
+                syn_neg = [n for n in self.negative_prompts if n not in syn_set]
+                syn_names = self._dedup_names(syn_list + syn_neg)
+                low_conf = min(0.14, use_conf)
+                with self._lock:
+                    raw_syn = self._predict_raw_locked(image_bgr, syn_names, imgsz=use_imgsz, conf=low_conf)
+                cand_syn, _ = suppress_negative_detections(
+                    raw_syn,
+                    syn_set,
+                    set(syn_neg),
+                    iou_threshold=self.neg_suppress_iou,
+                    containment_threshold=self.neg_suppress_containment,
+                    negative_min_conf=self.neg_min_conf,
+                )
+                cand_syn = [d for d in cand_syn if float(d["confidence"]) >= low_conf]
+                if cand_syn:
+                    for d in cand_syn:
+                        d["label"] = prompt
+                        d["class_name"] = prompt
+                    kept = cand_syn
+                    tta_rotation = "closeup_synonym"
+
         if not kept and fallback_all_positive:
             used_fallback = True
             names = self._dedup_names(self.positive_prompts + self.negative_prompts)
@@ -575,6 +607,7 @@ class OpenVocabYoloeEngine:
             "positive_prompts": list(self.positive_prompts),
             "negative_prompts": list(self.negative_prompts),
             "supports_containment_suppress": True,
+            "wrist_closeup_synonym_fallback": True,
             "gpu_memory_allocated_mb": gpu_alloc_mb,
             "gpu_memory_reserved_mb": gpu_res_mb,
         }

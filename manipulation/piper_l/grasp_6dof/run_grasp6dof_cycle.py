@@ -186,6 +186,21 @@ def predict_mask_via_remote_trt(
     return mask_bool, float(best["confidence"])
 
 
+def build_coarse_fallback_fine_plan(coarse_plan: dict[str, Any], *, reason: str = "") -> dict[str, Any]:
+    """当高处粗观察已确认目标且飞抵正上方 +12.5cm，但近距特写因满屏占框漏检时，安全复用粗观察规划执行下抓。
+
+    将 waypoints['q_obs'] 更新为当前停稳所在的 q_pregrasp，确保 fine_grasp 起点关节门禁与 MoveIt 终审完全自洽。
+    """
+    plan = json.loads(json.dumps(coarse_plan))
+    wp = plan["waypoints"]
+    q_pre = [float(x) for x in wp["q_pregrasp"]]
+    wp["q_obs"] = list(q_pre)
+    plan.setdefault("segments", {})["to_pregrasp"] = [list(q_pre)]
+    plan["stage_tag"] = "COARSE_FALLBACK_FINE"
+    plan["coarse_fallback_reason"] = str(reason or "fine_closeup_fallback")
+    return plan
+
+
 def should_run_fine_r2(
     fine_round: int,
     live_xy_err_m: float,
@@ -959,10 +974,7 @@ def _execute_can_stage(
             start_err_deg = math.degrees(max(abs(a - b) for a, b in zip(q_cur, wp["q_obs"])))
             if start_err_deg > 4.0:
                 raise RuntimeError(f"粗观察位偏差过大 ({start_err_deg:.2f}° > 4.0°)")
-            target_open = float(plan["approach_opening_m"])
-            cur_gw = read_gripper_width_m(0.4)
-            if cur_gw is None or abs(cur_gw - target_open) > 0.005:
-                move_gripper("coarse_pregrasp_open", target_open, force_n=1.0, settle_s=0.18)
+            # 近距观察位保持满张开，绝不提前把空载夹爪缩窄（直到 fine_grasp 临下插前再调开度）
             q_pre_reached = move_to_waypoint("coarse_pregrasp", wp["q_pregrasp"], spd=spd_approach, tol_deg=1.4)
             time.sleep(0.30)  # 静止稳态，便于近距同步采帧
             return dict(status="COARSE_PREGRASP_REACHED", joints_rad=q_pre_reached)
@@ -974,6 +986,10 @@ def _execute_can_stage(
             return dict(status="OBS_RETREAT_READY", final_joints_rad=q_end)
 
         if exec_mode == "safe_retreat":
+            # 纯空载安全撤回（从未下插触碰物体）：收回贴背前若夹爪曾被收窄，必须自动张回 95.5mm 空载准备开度
+            cur_gw = read_gripper_width_m(0.4)
+            if cur_gw is not None and cur_gw < 0.090:
+                move_gripper("safe_retreat_reopen_empty", 0.0955, force_n=1.0, settle_s=0.18)
             move_to_waypoint("abort_transit", wp["q_transit"], spd=spd_carry, tol_deg=3.5, stable_frames=1)
             q_end = move_to_waypoint("abort_carry", wp["q_carry"], spd=spd_carry, tol_deg=1.6)
             return dict(status="SAFE_RETREAT_CARRY", final_joints_rad=q_end)
@@ -1452,24 +1468,38 @@ def run_full_orchestration(args: argparse.Namespace) -> int:
                 env=env,
             )
 
-            # 3) 近距精校准（锁定粗观察 grasp_mode 防碗近距半弧退化跳边；live_dXY <= 35mm 直接定稿）
+            # 3) 近距精校准（高处粗观察已确认目标；若近距特写因满屏占框漏检或点云退化，无缝复用粗观察规划经 MoveIt 终审下抓）
             c_xyz = np.asarray(c_plan["tcp_pose_base"])[:3, 3]
             coarse_mode = str(c_plan.get("grasp_mode") or "") or None
             prev_xy = (float(c_xyz[0]), float(c_xyz[1]))
+            audit_mode = "hover_only" if args.hover_only else "fine_grasp"
+            fine_ready = False
             for fine_round in (1, 2):
                 round_obs_dir = out_dir / f"fine_obs_r{fine_round}"
                 round_plan_json = out_dir / f"grasp6dof_fine_r{fine_round}_plan.json"
                 round_audit_json = out_dir / f"grasp6dof_fine_r{fine_round}_moveit.json"
-                _capture_rgbd_in_process(round_obs_dir, env)
-                f_plan = _solve_in_process_or_fallback(
-                    args,
-                    env,
-                    obs_dir=round_obs_dir,
-                    out_plan_json=round_plan_json,
-                    tag=f"FINE_R{fine_round}",
-                    ref_xy_base=prev_xy,
-                    force_mode=coarse_mode,
-                )
+                try:
+                    _capture_rgbd_in_process(round_obs_dir, env)
+                    f_plan = _solve_in_process_or_fallback(
+                        args,
+                        env,
+                        obs_dir=round_obs_dir,
+                        out_plan_json=round_plan_json,
+                        tag=f"FINE_R{fine_round}",
+                        ref_xy_base=prev_xy,
+                        force_mode=coarse_mode,
+                    )
+                except Exception as fine_exc:
+                    print(
+                        f"[GRASP6DOF-FINE-R{fine_round} FALLBACK] 近距特写未检出/求解退化 ({fine_exc})，"
+                        "高处粗观察已确认目标，自动复用粗观察 6-DoF 规划并过 MoveIt 终审直接抓取！",
+                        flush=True,
+                    )
+                    fb_plan = build_coarse_fallback_fine_plan(c_plan, reason=str(fine_exc))
+                    fine_plan_json.write_text(json.dumps(fb_plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    moveit_sess.audit(fine_plan_json, fine_audit_json, audit_mode)
+                    fine_ready = True
+                    break
 
                 f_xyz = np.asarray(f_plan["tcp_pose_base"])[:3, 3]
                 d_xy_from_coarse = float(math.hypot(f_xyz[0] - c_xyz[0], f_xyz[1] - c_xyz[1]))
@@ -1482,10 +1512,16 @@ def run_full_orchestration(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 if d_xy_from_coarse > 0.095 or abs(d_z_from_coarse) > 0.065:
-                    raise RuntimeError(
-                        f"近距细校验 R{fine_round} 相对粗估计偏移超安全门禁 "
-                        f"(dXY={d_xy_from_coarse*1000:.1f}mm, dZ={d_z_from_coarse*1000:+.1f}mm)，安全收回"
+                    print(
+                        f"[GRASP6DOF-FINE-R{fine_round} FALLBACK] 近距细校验相对粗估计偏移超门禁 "
+                        f"(dXY={d_xy_from_coarse*1000:.1f}mm, dZ={d_z_from_coarse*1000:+.1f}mm)，改用高处粗观察规划终审下抓！",
+                        flush=True,
                     )
+                    fb_plan = build_coarse_fallback_fine_plan(c_plan, reason="fine_drift_fallback")
+                    fine_plan_json.write_text(json.dumps(fb_plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    moveit_sess.audit(fine_plan_json, fine_audit_json, audit_mode)
+                    fine_ready = True
+                    break
 
                 if should_run_fine_r2(fine_round, live_xy_err):
                     print(
@@ -1513,9 +1549,13 @@ def run_full_orchestration(args: argparse.Namespace) -> int:
                     continue
 
                 fine_plan_json.write_text(round_plan_json.read_text(encoding="utf-8"), encoding="utf-8")
-                audit_mode = "hover_only" if args.hover_only else "fine_grasp"
                 moveit_sess.audit(fine_plan_json, fine_audit_json, audit_mode)
+                fine_ready = True
                 break
+            if not fine_ready:
+                fb_plan = build_coarse_fallback_fine_plan(c_plan, reason="fine_loop_exhausted")
+                fine_plan_json.write_text(json.dumps(fb_plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                moveit_sess.audit(fine_plan_json, fine_audit_json, audit_mode)
         except Exception:
             if args.execute and arm_state != "FOLDED":
                 _auto_retreat(arm_state)

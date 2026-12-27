@@ -131,6 +131,7 @@ class OpenTrashMissionController:
         max_attempts: int | None = None,
         backoff_after_drop_m: float = 0.35,
         resume: bool = False,
+        direct_patrol_only: bool = False,
     ) -> None:
         self.run_dir = Path(run_dir).resolve()
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -140,6 +141,7 @@ class OpenTrashMissionController:
         self.occ_map = occ_map
         self.adapter = adapter
         self.backoff_after_drop_m = float(backoff_after_drop_m)
+        self.direct_patrol_only = bool(direct_patrol_only)
         self._need_backoff_before_next_cycle = False
         self._nav_fail_counts: dict[str, int] = {}
 
@@ -251,85 +253,87 @@ class OpenTrashMissionController:
             robot_pose = self.adapter.get_robot_pose_xyyaw()
             robot_xy = (robot_pose[0], robot_pose[1])
 
-            # 优先级 1：CONFIRMED 记忆（本轮单次导航偶发未达的条目先延后到巡检后再试，避免一次抖动永久判死刑）
-            conf_cands = [
-                e for e in self.memory.entries if e.status == "CONFIRMED" and e.id not in deferred_ids
-            ]
-            entry = (
-                min(conf_cands, key=lambda e: math.hypot(e.map_x - robot_xy[0], e.map_y - robot_xy[1]))
-                if conf_cands
-                else None
-            )
-            if entry is not None:
-                pre_pose = self.memory.plan_ring_pre_observation_pose(entry.id, robot_pose, self.occ_map)
-                if pre_pose is None:
-                    # 自动已置 UNREACHABLE，立即跳过找下一个
+            # 纯净直巡检模式：跳过所有旧空间记忆回访与随机 1m 预观测点，直接走安全北侧航点、看到即抓
+            if not self.direct_patrol_only:
+                # 优先级 1：CONFIRMED 记忆（本轮单次导航偶发未达的条目先延后到巡检后再试，避免一次抖动永久判死刑）
+                conf_cands = [
+                    e for e in self.memory.entries if e.status == "CONFIRMED" and e.id not in deferred_ids
+                ]
+                entry = (
+                    min(conf_cands, key=lambda e: math.hypot(e.map_x - robot_xy[0], e.map_y - robot_xy[1]))
+                    if conf_cands
+                    else None
+                )
+                if entry is not None:
+                    pre_pose = self.memory.plan_ring_pre_observation_pose(entry.id, robot_pose, self.occ_map)
+                    if pre_pose is None:
+                        # 自动已置 UNREACHABLE，立即跳过找下一个
+                        continue
+                    nav_ok, early_payload = self.adapter.navigate_to_pre_observation(entry, pre_pose)
+                    if not nav_ok:
+                        cnt = self._nav_fail_counts.get(entry.id, 0) + 1
+                        self._nav_fail_counts[entry.id] = cnt
+                        if cnt >= 2:
+                            self.memory.set_status(entry.id, "UNREACHABLE")
+                        else:
+                            deferred_ids.add(entry.id)
+                        continue
+                    self._nav_fail_counts.pop(entry.id, None)
+                    if early_payload is not None:
+                        if (
+                            isinstance(early_payload, tuple)
+                            and len(early_payload) == 2
+                            and isinstance(early_payload[0], TrashMemoryEntry)
+                        ):
+                            return early_payload[0], early_payload[1]
+                        return entry, early_payload
+                    seen, body_xyz = self.adapter.verify_target_stationary(entry, allow_small_fan_scan=True)
+                    if seen and body_xyz is not None:
+                        return entry, body_xyz
+                    self.memory.set_status(entry.id, "GONE")
                     continue
-                nav_ok, early_payload = self.adapter.navigate_to_pre_observation(entry, pre_pose)
-                if not nav_ok:
-                    cnt = self._nav_fail_counts.get(entry.id, 0) + 1
-                    self._nav_fail_counts[entry.id] = cnt
-                    if cnt >= 2:
-                        self.memory.set_status(entry.id, "UNREACHABLE")
-                    else:
-                        deferred_ids.add(entry.id)
-                    continue
-                self._nav_fail_counts.pop(entry.id, None)
-                if early_payload is not None:
+
+                # 优先级 2：HINT 记忆
+                hint_cands = [
+                    e for e in self.memory.entries if e.status == "HINT" and e.id not in deferred_ids
+                ]
+                hint = (
+                    min(hint_cands, key=lambda e: math.hypot(e.map_x - robot_xy[0], e.map_y - robot_xy[1]))
+                    if hint_cands
+                    else None
+                )
+                if hint is not None:
+                    pre_pose = self.memory.plan_ring_pre_observation_pose(hint.id, robot_pose, self.occ_map)
+                    if pre_pose is None:
+                        continue
+                    nav_ok, early_payload = self.adapter.navigate_to_pre_observation(hint, pre_pose)
+                    if not nav_ok:
+                        cnt = self._nav_fail_counts.get(hint.id, 0) + 1
+                        self._nav_fail_counts[hint.id] = cnt
+                        if cnt >= 2:
+                            self.memory.set_status(hint.id, "UNREACHABLE")
+                        else:
+                            deferred_ids.add(hint.id)
+                        continue
+                    self._nav_fail_counts.pop(hint.id, None)
                     if (
                         isinstance(early_payload, tuple)
                         and len(early_payload) == 2
                         and isinstance(early_payload[0], TrashMemoryEntry)
                     ):
                         return early_payload[0], early_payload[1]
-                    return entry, early_payload
-                seen, body_xyz = self.adapter.verify_target_stationary(entry, allow_small_fan_scan=True)
-                if seen and body_xyz is not None:
-                    return entry, body_xyz
-                self.memory.set_status(entry.id, "GONE")
-                continue
-
-            # 优先级 2：HINT 记忆
-            hint_cands = [
-                e for e in self.memory.entries if e.status == "HINT" and e.id not in deferred_ids
-            ]
-            hint = (
-                min(hint_cands, key=lambda e: math.hypot(e.map_x - robot_xy[0], e.map_y - robot_xy[1]))
-                if hint_cands
-                else None
-            )
-            if hint is not None:
-                pre_pose = self.memory.plan_ring_pre_observation_pose(hint.id, robot_pose, self.occ_map)
-                if pre_pose is None:
+                    if early_payload is not None:
+                        hint.static_obs_count = max(hint.static_obs_count, self.memory.confirm_static_hits)
+                        self.memory.set_status(hint.id, "CONFIRMED")
+                        return hint, early_payload
+                    # HINT 到位必须强制停稳静止复核，命中晋升 CONFIRMED，否则标 GONE
+                    seen, body_xyz = self.adapter.verify_target_stationary(hint, allow_small_fan_scan=False)
+                    if seen and body_xyz is not None:
+                        hint.static_obs_count = max(hint.static_obs_count, self.memory.confirm_static_hits)
+                        self.memory.set_status(hint.id, "CONFIRMED")
+                        return hint, body_xyz
+                    self.memory.set_status(hint.id, "GONE")
                     continue
-                nav_ok, early_payload = self.adapter.navigate_to_pre_observation(hint, pre_pose)
-                if not nav_ok:
-                    cnt = self._nav_fail_counts.get(hint.id, 0) + 1
-                    self._nav_fail_counts[hint.id] = cnt
-                    if cnt >= 2:
-                        self.memory.set_status(hint.id, "UNREACHABLE")
-                    else:
-                        deferred_ids.add(hint.id)
-                    continue
-                self._nav_fail_counts.pop(hint.id, None)
-                if (
-                    isinstance(early_payload, tuple)
-                    and len(early_payload) == 2
-                    and isinstance(early_payload[0], TrashMemoryEntry)
-                ):
-                    return early_payload[0], early_payload[1]
-                if early_payload is not None:
-                    hint.static_obs_count = max(hint.static_obs_count, self.memory.confirm_static_hits)
-                    self.memory.set_status(hint.id, "CONFIRMED")
-                    return hint, early_payload
-                # HINT 到位必须强制停稳静止复核，命中晋升 CONFIRMED，否则标 GONE
-                seen, body_xyz = self.adapter.verify_target_stationary(hint, allow_small_fan_scan=False)
-                if seen and body_xyz is not None:
-                    hint.static_obs_count = max(hint.static_obs_count, self.memory.confirm_static_hits)
-                    self.memory.set_status(hint.id, "CONFIRMED")
-                    return hint, body_xyz
-                self.memory.set_status(hint.id, "GONE")
-                continue
 
             # 优先级 3：确定性 WP1..WP4 巡检兜底；命中目标后直接靠近抓取，同时将沿途其他合法候选入队
             patrol_res = self.adapter.run_patrol_sweep(self.memory)
@@ -462,9 +466,15 @@ class OpenTrashMissionController:
                     # 机械臂未确认收回贴背位：严禁起立！保持趴卧安全停机
                     self.memory.record_attempt_failure(entry.id, force_skip=True)
                     return self._finish_with_safe_posture("ARM_NOT_STOWED_SAFE_STOP")
-                ungraspable = pick.error_code in ("OBJECT_TOO_WIDE", "DEPTH_INSUFFICIENT", "HEAD_COLLISION_TOO_CLOSE")
+                if pick.error_code == "GRIPPER_OR_ARM_PREFLIGHT_ERROR":
+                    # 贴背空载夹爪开度异常或贴背位偏差：拒绝带着异常机械臂满场跑，直接趴卧停机
+                    self.memory.record_attempt_failure(entry.id, force_skip=True)
+                    return self._finish_with_safe_posture("GRIPPER_PREFLIGHT_SAFE_STOP")
+                ungraspable = self.direct_patrol_only or (
+                    pick.error_code in ("OBJECT_TOO_WIDE", "DEPTH_INSUFFICIENT", "HEAD_COLLISION_TOO_CLOSE")
+                )
                 self.memory.record_attempt_failure(entry.id, force_skip=ungraspable)
-                self._set_phase("PATROL", "抓取未成 · 恢复起立继续搜索", f"{t_disp} 抓取失败({pick.error_code})，已确认机械臂贴背并起立…", current_target=t_disp)
+                self._set_phase("PATROL", "抓取未成 · 恢复起立继续巡检", f"{t_disp} 抓取失败({pick.error_code})，已跳过并起立继续巡检…", current_target=t_disp)
                 self.adapter.stand_up()
                 continue
 
@@ -1562,6 +1572,8 @@ class LiveGo2RobotAdapter:
             err_code = "OBJECT_TOO_WIDE"
         elif "DEPTH_INSUFFICIENT" in out_all:
             err_code = "DEPTH_INSUFFICIENT"
+        elif "贴背空载夹爪开度异常" in out_all or "贴背准备位偏差过大" in out_all:
+            err_code = "GRIPPER_OR_ARM_PREFLIGHT_ERROR"
         elif "go2_official_head_lower" in out_all or "go2_official_head_upper" in out_all:
             err_code = "HEAD_COLLISION_TOO_CLOSE"
         tail = [ln.strip() for ln in out_all.splitlines() if ln.strip()][-6:]
@@ -1747,6 +1759,7 @@ def main() -> int:
         motion_backend=args.motion_backend,
         execute=live_exec,
     )
+    direct_patrol = os.environ.get("GO2_OPEN_TRASH_ENABLE_MEMORY_COLLECTOR", "0") != "1"
     ctrl = OpenTrashMissionController(
         run_dir=run_dir,
         memory=mem,
@@ -1754,6 +1767,7 @@ def main() -> int:
         adapter=adapter,
         target_count=args.target_count,
         resume=(args.resume_from is not None),
+        direct_patrol_only=direct_patrol,
     )
     try:
         adapter.preflight(check_localization=live_exec)

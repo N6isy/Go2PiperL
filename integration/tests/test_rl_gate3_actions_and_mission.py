@@ -564,3 +564,85 @@ def test_head_collision_backoff_retry_and_final_body_x_042(tmp_path) -> None:
     assert ledger2["collected_count"] == 0
     assert ledger2["stop_reason"] == "ARM_NOT_STOWED_SAFE_STOP"
     assert ad2.events[-1] == "grasp"
+
+
+def test_direct_patrol_skips_memory_wandering_and_stops_on_gripper_preflight_error(tmp_path) -> None:
+    """验证 direct_patrol_only 失败直接跳过绝不触发预观测点乱走；夹爪开度异常立即停机；粗观察兜底构造正确。"""
+    from integration.open_trash import open_trash_mission as otm
+    from integration.open_trash.spatial_trash_memory import SpatialTrashMemory, TrashMemoryEntry
+    from grasp_6dof.run_grasp6dof_cycle import build_coarse_fallback_fine_plan
+
+    # 1) 验证粗观察兜底计划将 q_obs 对齐到当前停稳的 q_pregrasp
+    coarse = {
+        "stage_tag": "COARSE",
+        "waypoints": {
+            "q_obs": [0.0, 1.0, -0.1, 0.0, -0.8, 0.0],
+            "q_pregrasp": [0.0, 1.3, -0.7, 0.0, 0.5, 0.0],
+            "q_grasp": [0.0, 1.5, -0.8, 0.0, 0.6, 0.0],
+        },
+        "segments": {"to_pregrasp": [[0.0] * 6], "insert_to_grasp": [[0.1] * 6]},
+    }
+    fb = build_coarse_fallback_fine_plan(coarse, reason="bowl closeup miss")
+    assert fb["waypoints"]["q_obs"] == coarse["waypoints"]["q_pregrasp"]
+    assert fb["segments"]["to_pregrasp"] == [coarse["waypoints"]["q_pregrasp"]]
+    assert fb["segments"]["insert_to_grasp"] == coarse["segments"]["insert_to_grasp"]
+
+    # 2) direct_patrol_only=True 时，T01 抓失败直接标 SKIP_TEMP 跳过，绝不调用 navigate_to_pre_observation
+    class _DirectAdapter:
+        def __init__(self, outcome: otm.PickOutcome) -> None:
+            self.outcome = outcome
+            self.nav_called = False
+            self.patrol_calls = 0
+
+        def get_robot_pose_xyyaw(self):
+            return (0.8, 0.9, 0.0)
+
+        def navigate_to_pre_observation(self, entry, pose):
+            self.nav_called = True
+            return False, None
+
+        def run_patrol_sweep(self, memory):
+            self.patrol_calls += 1
+            if self.patrol_calls > 1:
+                return False
+            e = TrashMemoryEntry(id="T01", label="bowl", map_x=1.1, map_y=1.2, status="CONFIRMED", static_obs_count=3)
+            memory.entries.append(e)
+            return e, (0.75, 0.0, 0.05)
+
+        def approach_locked_target(self, entry, anchor_body_xyz, lock_file):
+            return True
+
+        def lie_down(self):
+            pass
+
+        def stand_up(self):
+            pass
+
+        def back_off_from_basket(self, dist_m: float):
+            pass
+
+        def execute_grasp(self, entry):
+            return self.outcome
+
+        def return_and_drop(self, memory):
+            return True
+
+    mem_a = SpatialTrashMemory(persist_path=tmp_path / "m_a.json")
+    ad_a = _DirectAdapter(otm.PickOutcome(success=False, error_code="ERROR"))
+    ctrl_a = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "r_a", memory=mem_a, occ_map=None, adapter=ad_a, target_count=2, direct_patrol_only=True
+    )
+    ledger_a = ctrl_a.run()
+    assert not ad_a.nav_called, "direct_patrol_only 下禁止调用 navigate_to_pre_observation 绕圈乱走"
+    assert mem_a.get_entry("T01").status == "SKIP_TEMP"
+    assert ledger_a["stop_reason"] == "AREA_CLEAN_EARLY_STOP"
+
+    # 3) 遇 GRIPPER_OR_ARM_PREFLIGHT_ERROR（如 36.4mm 夹爪异常）立即停机，不再继续巡检
+    mem_b = SpatialTrashMemory(persist_path=tmp_path / "m_b.json")
+    ad_b = _DirectAdapter(otm.PickOutcome(success=False, error_code="GRIPPER_OR_ARM_PREFLIGHT_ERROR"))
+    ctrl_b = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "r_b", memory=mem_b, occ_map=None, adapter=ad_b, target_count=2, direct_patrol_only=True
+    )
+    ledger_b = ctrl_b.run()
+    assert ledger_b["stop_reason"] == "GRIPPER_PREFLIGHT_SAFE_STOP"
+    assert ad_b.patrol_calls == 1

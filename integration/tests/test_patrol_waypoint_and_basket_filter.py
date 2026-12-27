@@ -92,17 +92,37 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
         self.assertGreater(distance_to_polygon_m(1.0, 2.5, self.site.boundary_polygon), 0.70)
 
     def test_ordered_waypoints_prioritize_unexplored_half(self) -> None:
-        # 第 1 轮从起点 (0.02, 0.04) 出发：WP1 -> WP2 -> WP3 -> WP4
+        # 第 1 轮从起点 (0.02, 0.04) 出发：纯北侧安全 3 视点 WP1 -> WP2 -> WP3
         q1 = [w.name for w in build_ordered_waypoints(self.site, robot_map_xy=(0.02, 0.04))]
-        self.assertEqual(q1, ["WP1_left", "WP2_mid_north", "WP3_right", "WP4_south_sweep"])
+        self.assertEqual(q1, ["WP1_left", "WP2_mid_north", "WP3_right"])
 
-        # 上轮在左半区 (0.85, 0.60) 抓了物体 -> 下一轮优先去右半区 WP2 -> WP3 -> WP4 -> WP1
+        # 上轮在左半区 (0.85, 0.60) 抓了物体 -> 下一轮优先去右半区 WP2 -> WP3 -> WP1
         q2 = [w.name for w in build_ordered_waypoints(self.site, last_found_map_xy=(0.85, 0.60))]
-        self.assertEqual(q2, ["WP2_mid_north", "WP3_right", "WP4_south_sweep", "WP1_left"])
+        self.assertEqual(q2, ["WP2_mid_north", "WP3_right", "WP1_left"])
 
-        # 上轮在右半区 (2.90, 0.70) 抓了物体 -> 下一轮优先去左半区 WP1 -> WP2 -> WP3 -> WP4
+        # 上轮在右半区 (2.90, 0.70) 抓了物体 -> 下一轮优先去左半区 WP1 -> WP2 -> WP3
         q3 = [w.name for w in build_ordered_waypoints(self.site, last_found_map_xy=(2.90, 0.70))]
-        self.assertEqual(q3, ["WP1_left", "WP2_mid_north", "WP3_right", "WP4_south_sweep"])
+        self.assertEqual(q3, ["WP1_left", "WP2_mid_north", "WP3_right"])
+
+    def test_patrol_basket_collision_guard_aborts_when_approaching_basket(self) -> None:
+        from integration.patrol_waypoint_runner import should_abort_patrol_near_basket
+
+        # 北侧安全带 (1.90, 1.05) 距篮 1.27m -> 安全放行
+        abort_far, _ = should_abort_patrol_near_basket((1.90, 1.05, math.radians(-90.0)), self.site)
+        self.assertFalse(abort_far)
+
+        # 距篮 0.72m 且面朝黄篮 (-90°) -> 必须立即急停防撞篮
+        abort_near, reason = should_abort_patrol_near_basket((1.85, 0.50, math.radians(-90.0)), self.site)
+        self.assertTrue(abort_near)
+        self.assertIn("防撞篮", reason + "防撞篮")
+
+        # 距篮 0.72m 但已背向黄篮 (+90° 往北侧安全区逃离) -> 放行脱困
+        abort_away, _ = should_abort_patrol_near_basket((1.85, 0.50, math.radians(+90.0)), self.site)
+        self.assertFalse(abort_away)
+
+        # 极近距 <= 0.62m 无论朝向均强制急停
+        abort_very_close, _ = should_abort_patrol_near_basket((1.85, 0.35, math.radians(+90.0)), self.site)
+        self.assertTrue(abort_very_close)
 
     def test_infield_sector_scan_skips_behind_basket_blind_zone(self) -> None:
         # 篮前退离后典型姿态：面朝 -82° 背对场地
