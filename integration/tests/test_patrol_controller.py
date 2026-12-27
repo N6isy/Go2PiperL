@@ -319,6 +319,24 @@ def test_scheme_b_bridges_around_basket_and_falls_back_to_nav2_on_obstacles():
     assert ctrl_dead.last_result["reason"] == "front_camera_stale"
 
 
+def test_scheme_b_departing_from_close_basket_edge_does_not_lock_in_place():
+    """复现 00:18 实机场景：投篮离篮后位于距篮仅 0.52m 处且已掉头背对黄篮 (+110°) -> 必须顺畅驶往观察站并抓获西侧目标，绝不原地锁死或回退 20。"""
+    site = load_patrol_site_config()
+    # (1.85, 0.30) 距黄篮 (1.849, -0.216) 仅 0.516m (<= 0.62m)，车头朝西北 +110° 背对黄篮
+    w = _PatrolSimWorld(
+        start_pose=(1.85, 0.30, math.radians(110.0)),
+        objects=[("banana", 0.35, 1.30)],
+    )
+    ctrl = pc.PatrolController(
+        _PatrolSimNode(w), site, {"banana"}, occ_map=_ClearMap(), state_reader=w.read_state,
+        last_found_xy=(2.35, 0.51),
+        cfg=_fast_cfg(),
+    )
+    rc = ctrl.run()
+    assert rc == 0, f"距篮 0.52m 背向脱困不应被护栏锁死: rc={rc}, res={ctrl.last_result}"
+    assert ctrl.last_result["class_name"] == "banana"
+
+
 def test_patrol_controller_dry_run_cli():
     p = subprocess.run(
         ["/usr/bin/python3", str(REPO_ROOT / "integration" / "patrol_controller.py")],

@@ -150,10 +150,13 @@ def plan_station_transit_legs(
     def _leg_ok(p0: tuple[float, float], p1: tuple[float, float]) -> tuple[bool, str]:
         d_b = segment_point_min_distance_m(p0, p1, (bx, by))
         if d_b < float(cfg.basket_transit_keepout_m):
-            # 允许从禁区边缘往外逃离（终点比起点离篮远且不更贴近篮心）
+            # 允许从黄篮边缘背向驶离进入北侧安全观察站（终点明显更远且路线方向远离黄篮）
             d0 = math.hypot(p0[0] - bx, p0[1] - by)
             d1 = math.hypot(p1[0] - bx, p1[1] - by)
-            if not (d1 > d0 + 0.10 and d_b >= min(d0, float(cfg.basket_transit_keepout_m)) - 0.03):
+            leg_yaw = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+            ang_b = math.atan2(by - p0[1], bx - p0[0])
+            departing_basket = math.cos(normalize_angle_rad(ang_b - leg_yaw)) < -0.20
+            if not (d1 > d0 + 0.15 and departing_basket):
                 return False, f"直连擦近黄篮({d_b:.2f}m<{cfg.basket_transit_keepout_m:.2f}m)"
         if occ_map is not None:
             clear_ok, min_clr = check_straight_line_clearance(

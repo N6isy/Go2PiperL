@@ -120,9 +120,15 @@ class TestPatrolWaypointAndBasketFilter(unittest.TestCase):
         abort_away, _ = should_abort_patrol_near_basket((1.85, 0.50, math.radians(+90.0)), self.site)
         self.assertFalse(abort_away)
 
-        # 极近距 <= 0.62m 无论朝向均强制急停
-        abort_very_close, _ = should_abort_patrol_near_basket((1.85, 0.35, math.radians(+90.0)), self.site)
-        self.assertTrue(abort_very_close)
+        # 极近距 0.56m 但已明确背向黄篮 (+90° 往北侧开阔场地逃离) -> 必须放行脱困，绝不把狗锁死在原地
+        abort_very_close_away, _ = should_abort_patrol_near_basket((1.85, 0.35, math.radians(+90.0)), self.site)
+        self.assertFalse(abort_very_close_away)
+
+        # 极近距 0.56m 且仍面朝黄篮 (-90°) 或侧擦 (0°) -> 强制急停防撞篮
+        abort_very_close_face, _ = should_abort_patrol_near_basket((1.85, 0.35, math.radians(-90.0)), self.site)
+        self.assertTrue(abort_very_close_face)
+        abort_very_close_side, _ = should_abort_patrol_near_basket((1.85, 0.35, 0.0), self.site)
+        self.assertTrue(abort_very_close_side)
 
     def test_infield_sector_scan_skips_behind_basket_blind_zone(self) -> None:
         # 篮前退离后典型姿态：面朝 -82° 背对场地

@@ -1067,12 +1067,15 @@ class LiveGo2RobotAdapter:
         script = INTEGRATION_DIR / ("rl_chassis_actions.py" if self.motion_backend == "rl" else "go2_look_move_object.py")
         self._acquire_avoidance_off()
         try:
-            self._run_ros_bash(
+            res = self._run_ros_bash(
                 f'/usr/bin/python3 "{script}" '
                 f'--mode back-off --distance-m {float(distance_m):.3f} '
                 f'--execute --confirm GO2_OBJECT_LOOK_MOVE',
                 timeout=30.0,
             )
+            for ln in (res.stdout or "").splitlines():
+                if "BACK-OFF" in ln or "rl_reverse" in ln:
+                    print(f"[离篮倒退] {ln.strip()}", flush=True)
         finally:
             self._release_avoidance_off()
 
@@ -1512,11 +1515,15 @@ class LiveGo2RobotAdapter:
                 timeout=195.0,
                 check=False,
             )
+            b_lines = [ln.strip() for ln in ((res_b.stdout or "") + "\n" + (res_b.stderr or "")).splitlines() if ln.strip() and not ln.startswith("[unitree setup]") and not ln.startswith("[go2 nav setup]")]
+            for ln in b_lines[-10:]:
+                print(ln, flush=True)
             if res_b.returncode != 20:
                 res = res_b
                 used_scheme_b = True
             else:
-                print("[三站巡检-方案B] 站间遇障碍或静态地图受限 (code=20)，无缝回退 Nav2 绕障巡检...", flush=True)
+                reason_tail = b_lines[-1] if b_lines else "未知原因"
+                print(f"[三站巡检-方案B] 触发回退 Nav2 (code=20，原因: {reason_tail})...", flush=True)
 
         if not used_scheme_b:
             self._start_nav2("patrol")

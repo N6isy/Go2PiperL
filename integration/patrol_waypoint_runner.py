@@ -77,7 +77,7 @@ def should_abort_patrol_near_basket(
     *,
     guard_radius_m: float = 0.78,
 ) -> tuple[bool, str]:
-    """巡检行进 20Hz 黄篮防撞硬护栏：机器狗进入黄篮 0.78m 警戒圈且车头朝向黄篮半球时立即急停切航点。"""
+    """巡检行进 20Hz 黄篮防撞硬护栏：仅在逼近/侧擦黄篮时急停，绝不拦阻已背对黄篮的离篮脱困。"""
     if robot_pose_xyyaw is None:
         return False, ""
     rx, ry, ryaw = float(robot_pose_xyyaw[0]), float(robot_pose_xyyaw[1]), float(robot_pose_xyyaw[2])
@@ -85,10 +85,13 @@ def should_abort_patrol_near_basket(
     dist = math.hypot(bx - rx, by - ry)
     if dist > float(guard_radius_m):
         return False, ""
-    if dist <= 0.62:
-        return True, f"巡检底盘距黄篮仅 {dist:.2f}m <= 0.62m，强制急停防撞篮"
     ang_to_basket = math.atan2(by - ry, bx - rx)
     cos_align = math.cos(normalize_angle_rad(ang_to_basket - ryaw))
+    # 车头与黄篮夹角 > 104.5°（cos < -0.25）说明正在明确背向黄篮驶入开阔场地 -> 放行脱困
+    if cos_align < -0.25:
+        return False, ""
+    if dist <= 0.62:
+        return True, f"巡检底盘距黄篮仅 {dist:.2f}m <= 0.62m 且未背向远离，强制急停防撞篮"
     if cos_align > -0.15:
         return True, f"巡检底盘逼近黄篮 ({dist:.2f}m <= {guard_radius_m:.2f}m, 朝向趋近)，立即急停切安全北侧航点"
     return False, ""
