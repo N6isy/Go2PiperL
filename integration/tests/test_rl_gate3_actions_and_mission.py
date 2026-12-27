@@ -646,3 +646,110 @@ def test_direct_patrol_skips_memory_wandering_and_stops_on_gripper_preflight_err
     ledger_b = ctrl_b.run()
     assert ledger_b["stop_reason"] == "GRIPPER_PREFLIGHT_SAFE_STOP"
     assert ad_b.patrol_calls == 1
+
+
+def test_nine_stability_guards_end_to_end(tmp_path) -> None:
+    """全面回归验证 9 项系统稳定性加固（使能联锁、健康门禁、防空转、相机断流、前后防撞、脚本回收与 RL 热检）。"""
+    import json
+    import time
+    from integration.open_trash import open_trash_mission as otm
+    from integration.open_trash.spatial_trash_memory import SpatialTrashMemory
+    from integration.patrol_waypoint_runner import PatrolSiteConfig
+    from integration.piper_return_guard import check_rl_bridge_thermal_file, evaluate_piper_carry_state
+
+    # 1) 空载起立也必须校验 6 轴 all_enabled
+    ok_dis, msg_dis, _ = evaluate_piper_carry_state(
+        {
+            "can": {"connected": True},
+            "robot": {
+                "q_deg": [0.0, 61.0, -6.0, 0.0, -50.0, 0.0],
+                "enabled": [True, False, True, True, True, True],
+                "gripper_width_mm": 95.0,
+            },
+        },
+        require_payload=False,
+    )
+    assert ok_dis is False and "未使能" in msg_dis
+
+    # 2) RL 循环健康看门狗：低电量、低压、高温、ESTOP 必拦；健康必放行
+    now = time.time()
+    ok1, c1, _ = otm.evaluate_rl_runtime_health({"tel_fresh": True, "wall_ts": now, "fsm": 2, "max_temp": 38.0, "soc": 18.0, "power_v": 27.5}, now)
+    assert not ok1 and c1 == "LOW_BATTERY_SAFE_STOP"
+    ok2, c2, _ = otm.evaluate_rl_runtime_health({"tel_fresh": True, "wall_ts": now, "fsm": 2, "max_temp": 38.0, "soc": 50.0, "power_v": 26.2}, now)
+    assert not ok2 and c2 == "LOW_BATTERY_SAFE_STOP"
+    ok3, c3, _ = otm.evaluate_rl_runtime_health({"tel_fresh": True, "wall_ts": now, "fsm": 2, "max_temp": 63.0, "soc": 50.0, "power_v": 29.0}, now)
+    assert not ok3 and c3 == "OVERHEAT_SAFE_STOP"
+    ok4, c4, _ = otm.evaluate_rl_runtime_health({"tel_fresh": True, "wall_ts": now, "fsm": 4, "max_temp": 35.0, "soc": 50.0, "power_v": 29.0}, now)
+    assert not ok4 and c4 == "RL_HEALTH_SAFE_STOP"
+    ok5, _, _ = otm.evaluate_rl_runtime_health({"tel_fresh": True, "wall_ts": now, "fsm": 2, "max_temp": 35.0, "soc": 75.0, "power_v": 29.5}, now)
+    assert ok5 is True
+
+    # 3) 物体靠近阶段前/后向激光与黄篮防撞护栏
+    site = PatrolSiteConfig()
+    assert rca.should_abort_object_approach_motion("forward", None, site, front_lidar_m=0.30) != ""
+    assert rca.should_abort_object_approach_motion("reverse", None, site, rear_lidar_m=0.30) != ""
+    # 距黄篮 0.50m 且背向黄篮 (+90°) 倒车（会撞进黄篮）-> 必拦；同位置往前走脱困 -> 放行
+    assert rca.should_abort_object_approach_motion("reverse", (1.849, 0.284, math.radians(90.0)), site) != ""
+    assert rca.should_abort_object_approach_motion("forward", (1.849, 0.284, math.radians(90.0)), site) == ""
+
+    # 4) direct_patrol_only 遇 run_patrol_sweep 返回 True 不得死循环重巡；返回 CAMERA_STALE 报 FRONT_CAMERA_STALE
+    class _GuardAdapter:
+        def __init__(self, patrol_ret, health_ret=(True, "", "ok")):
+            self.patrol_ret = patrol_ret
+            self.health_ret = health_ret
+            self.patrol_calls = 0
+            self.lied = False
+            self.motion_backend = "rl"
+
+        def get_robot_pose_xyyaw(self):
+            return (1.0, 1.0, 0.0)
+
+        def check_runtime_health(self):
+            return self.health_ret
+
+        def run_patrol_sweep(self, _mem):
+            self.patrol_calls += 1
+            return self.patrol_ret
+
+        def lie_down(self):
+            self.lied = True
+
+    ad_loop = _GuardAdapter(patrol_ret=True)
+    ctrl_loop = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "r_loop", memory=SpatialTrashMemory(persist_path=tmp_path / "m_loop.json"),
+        occ_map=None, adapter=ad_loop, target_count=3, direct_patrol_only=True,
+    )
+    led_loop = ctrl_loop.run()
+    assert ad_loop.patrol_calls == 1 and led_loop["stop_reason"] == "AREA_CLEAN_EARLY_STOP" and ad_loop.lied
+
+    ad_cam = _GuardAdapter(patrol_ret="CAMERA_STALE")
+    ctrl_cam = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "r_cam", memory=SpatialTrashMemory(persist_path=tmp_path / "m_cam.json"),
+        occ_map=None, adapter=ad_cam, target_count=3, direct_patrol_only=True,
+    )
+    led_cam = ctrl_cam.run()
+    assert led_cam["stop_reason"] == "FRONT_CAMERA_STALE" and ad_cam.lied
+
+    ad_low = _GuardAdapter(patrol_ret=False, health_ret=(False, "LOW_BATTERY_SAFE_STOP", "soc=18%"))
+    ctrl_low = otm.OpenTrashMissionController(
+        run_dir=tmp_path / "r_low", memory=SpatialTrashMemory(persist_path=tmp_path / "m_low.json"),
+        occ_map=None, adapter=ad_low, target_count=3, direct_patrol_only=True,
+    )
+    led_low = ctrl_low.run()
+    assert led_low["stop_reason"] == "LOW_BATTERY_SAFE_STOP" and ad_low.patrol_calls == 0 and ad_low.lied
+
+    # 5) RL 模式直读桥接热检文件
+    st_f = tmp_path / "rl_state.json"
+    st_f.write_text(json.dumps({"tel_fresh": True, "wall_ts": time.time(), "fsm": 2, "fsm_name": "RL_ACTIVE", "max_temp": 36.0, "soc": 80.0}), encoding="utf-8")
+    rc_ok, _ = check_rl_bridge_thermal_file(st_f)
+    assert rc_ok == 0
+    st_f.write_text(json.dumps({"tel_fresh": True, "wall_ts": time.time(), "fsm": 2, "fsm_name": "RL_ACTIVE", "max_temp": 67.0, "soc": 80.0}), encoding="utf-8")
+    rc_hot, _ = check_rl_bridge_thermal_file(st_f)
+    assert rc_hot == 3
+
+    # 6) run_open_trash_mission.sh 语法正确且不使用 exec 破坏 trap cleanup
+    sh_path = REPO_ROOT / "integration" / "open_trash" / "run_open_trash_mission.sh"
+    sh_txt = sh_path.read_text(encoding="utf-8")
+    assert 'exec "$SYSTEM_PY"' not in sh_txt
+    sh_chk = subprocess.run(["bash", "-n", str(sh_path)], capture_output=True, text=True, check=False)
+    assert sh_chk.returncode == 0, sh_chk.stderr

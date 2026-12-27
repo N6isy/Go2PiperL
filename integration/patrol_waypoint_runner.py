@@ -579,6 +579,31 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
     exclude_r = float(getattr(args, "exclude_radius_m", 0.28) or 0.28)
     last_seq = 0
     ignored_log_at = 0.0
+    last_camera_ok_mono = time.monotonic()
+    camera_stale_limit_s = 6.0
+
+    def check_camera_stale(gh=None) -> bool:
+        if (time.monotonic() - last_camera_ok_mono) <= camera_stale_limit_s:
+            return False
+        print(
+            f"[巡检视觉断流] 连续 >{camera_stale_limit_s:.0f}s 未收到新鲜前视视觉帧 (camera_ok!=true)，"
+            "中止巡检以防盲走误报清场！",
+            file=sys.stderr,
+            flush=True,
+        )
+        emergency_brake_now(gh)
+        if args.result_file:
+            _atomic_write_json(
+                args.result_file,
+                {
+                    "found": False,
+                    "source": "waypoint_patrol",
+                    "reason": "front_camera_stale",
+                    "candidates": _export_extra_candidates(None),
+                    "wall_s": time.time(),
+                },
+            )
+        return True
 
     def _is_excluded_xy(obj_xy: tuple[float, float] | None) -> bool:
         if obj_xy is None or not excluded_xy:
@@ -623,10 +648,11 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
         return out
 
     def poll_detector() -> dict[str, Any] | None:
-        nonlocal last_seq, ignored_log_at
+        nonlocal last_seq, ignored_log_at, last_camera_ok_mono
         st = _read_detector_state(args.detector_state_file, max_age_s=2.5)
         if st is None:
             return None
+        last_camera_ok_mono = time.monotonic()
         seq = int(st.get("seq", 0))
         if seq <= last_seq:
             return None
@@ -963,6 +989,8 @@ def _run_live_waypoint_patrol(args: argparse.Namespace, site_cfg: PatrolSiteConf
                         emergency_brake_now(goal_handle)
                         break
                     hit = poll_detector()
+                    if check_camera_stale(goal_handle):
+                        return 12
                     if hit is not None:
                         print(
                             f"[巡检停步复核] 前往 {label} 途中疑似发现 {patrol_label_cn(hit['class_name'])} "

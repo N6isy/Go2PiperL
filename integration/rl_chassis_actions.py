@@ -577,6 +577,34 @@ def basket_observation_to_measurement(obs: Any) -> TargetMeasurement:
         bbox_xyxy=(x1, y1, x2, y2),
     )
 
+def should_abort_object_approach_motion(
+    direction: str,
+    robot_map_pose: tuple[float, float, float] | None,
+    site_cfg: PatrolSiteConfig | None,
+    *,
+    front_lidar_m: float | None = None,
+    rear_lidar_m: float | None = None,
+    min_lidar_m: float = 0.35,
+    basket_guard_m: float = 0.58,
+) -> str:
+    """物体靠近阶段前进/后退实时防撞护栏（激光 + 地图黄篮保护），返回空串表示放行。"""
+    is_fwd = str(direction).lower() == "forward"
+    if is_fwd and front_lidar_m is not None and float(front_lidar_m) <= float(min_lidar_m):
+        return f"前向激光防撞({front_lidar_m:.2f}m<={min_lidar_m:.2f}m)"
+    if (not is_fwd) and rear_lidar_m is not None and float(rear_lidar_m) <= float(min_lidar_m):
+        return f"后向激光防撞({rear_lidar_m:.2f}m<={min_lidar_m:.2f}m)"
+    if robot_map_pose is not None and site_cfg is not None:
+        rx, ry, ryaw = float(robot_map_pose[0]), float(robot_map_pose[1]), float(robot_map_pose[2])
+        bx, by = site_cfg.basket_center_xy
+        dist_b = math.hypot(bx - rx, by - ry)
+        if dist_b <= float(basket_guard_m):
+            move_yaw = ryaw if is_fwd else normalize_angle_rad(ryaw + math.pi)
+            ang_b = math.atan2(by - ry, bx - rx)
+            if math.cos(normalize_angle_rad(ang_b - move_yaw)) > 0.0:
+                return f"逼近黄篮禁区({dist_b:.2f}m<={basket_guard_m:.2f}m)"
+    return ""
+
+
 def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
     import rclpy
     from geometry_msgs.msg import Twist
@@ -596,23 +624,38 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             self.tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
             self.tf_listener = TransformListener(self.tf_buffer, self)
             self._last_scan: tuple[float, float] | None = None
+            self._last_rear_scan: tuple[float, float] | None = None
             self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
 
         def _on_scan(self, msg: LaserScan) -> None:
-            min_d = float("inf")
+            min_front = float("inf")
+            min_rear = float("inf")
             for i, r in enumerate(msg.ranges):
                 if not math.isfinite(r) or r < max(0.12, msg.range_min) or r > msg.range_max:
                     continue
                 ang = normalize_angle_rad(msg.angle_min + i * msg.angle_increment)
-                if abs(ang) <= math.radians(28.0) and r < min_d:
-                    min_d = float(r)
-            if math.isfinite(min_d):
-                self._last_scan = (time.monotonic(), min_d)
+                if abs(ang) <= math.radians(28.0) and r < min_front:
+                    min_front = float(r)
+                elif abs(ang) >= math.radians(152.0) and r < min_rear:
+                    min_rear = float(r)
+            now_m = time.monotonic()
+            if math.isfinite(min_front):
+                self._last_scan = (now_m, min_front)
+            if math.isfinite(min_rear):
+                self._last_rear_scan = (now_m, min_rear)
 
         def front_lidar_min_m(self, max_age_s: float = 0.8) -> float | None:
             if self._last_scan is None:
                 return None
             ts, d = self._last_scan
+            if (time.monotonic() - ts) > float(max_age_s):
+                return None
+            return d
+
+        def rear_lidar_min_m(self, max_age_s: float = 0.8) -> float | None:
+            if self._last_rear_scan is None:
+                return None
+            ts, d = self._last_rear_scan
             if (time.monotonic() - ts) > float(max_age_s):
                 return None
             return d
@@ -729,15 +772,22 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             suffix = f" [early_stop={early_stop_reason}]" if early_stop_reason else ""
             return True, f"rl_forward actual={actual:.3f}/{distance_m:.3f}m{suffix}"
 
-        def execute_reverse_m(self, distance_m: float, *, timeout_s: float = 15.0) -> tuple[bool, str]:
+        def execute_reverse_m(self, distance_m: float, *, timeout_s: float = 15.0, abort_fn=None) -> tuple[bool, str]:
             p0 = self.lookup_xyyaw("odom")
             if p0 is None:
                 return False, "odom->base TF unavailable"
             x0, y0, yaw0 = p0
             deadline = time.monotonic() + max(3.0, float(timeout_s))
+            early_stop_reason = ""
             while time.monotonic() < deadline and rclpy.ok():
                 if not self._check_rl_active_or_abort():
                     return False, "RL bridge not RL_ACTIVE during reverse"
+                if callable(abort_fn):
+                    reason = abort_fn()
+                    if reason:
+                        early_stop_reason = str(reason)
+                        self.publish_vel(0.0, 0.0, 0.0)
+                        break
                 p = self.lookup_xyyaw("odom")
                 if p is None:
                     self.publish_vel(0.0, 0.0, 0.0)
@@ -751,7 +801,8 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             self.stop_and_settle()
             p1 = self.lookup_xyyaw("odom") or p0
             actual = -compute_projected_forward_m((x0, y0), (p1[0], p1[1]), yaw0)
-            return True, f"rl_reverse actual={actual:.3f}/{distance_m:.3f}m"
+            suffix = f" [early_stop={early_stop_reason}]" if early_stop_reason else ""
+            return True, f"rl_reverse actual={actual:.3f}/{distance_m:.3f}m{suffix}"
 
         def execute_turn_deg(self, delta_deg: float, *, timeout_s: float = 14.0) -> tuple[bool, str]:
             p0 = self.lookup_xyyaw("odom")
@@ -790,6 +841,8 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
             *,
             fallback_classes: set[str] | None = None,
             site_cfg: PatrolSiteConfig | None = None,
+            excluded_map_xy: list[tuple[float, float]] | None = None,
+            exclude_radius_m: float = 0.28,
             duration_s: float = 1.4,
             min_frames: int = 2,
         ) -> ObjectMeasurement | None:
@@ -815,10 +868,12 @@ def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
                 is_locked_approach = "open_target" in allowed_classes
                 for m in extract_object_measurements(st, allowed_classes, fallback_classes=fallback_classes):
                     if site_cfg is not None and mpose is not None:
+                        ox = mpose[0] + math.cos(mpose[2]) * m.body_x_m - math.sin(mpose[2]) * m.body_y_m
+                        oy = mpose[1] + math.sin(mpose[2]) * m.body_x_m + math.cos(mpose[2]) * m.body_y_m
+                        if excluded_map_xy and any(math.hypot(ox - ex, oy - ey) <= float(exclude_radius_m) for ex, ey in excluded_map_xy):
+                            continue
                         if is_locked_approach and m.class_name in allowed_classes:
                             bx_c, by_c = site_cfg.basket_center_xy
-                            ox = mpose[0] + math.cos(mpose[2]) * m.body_x_m - math.sin(mpose[2]) * m.body_y_m
-                            oy = mpose[1] + math.sin(mpose[2]) * m.body_x_m + math.cos(mpose[2]) * m.body_y_m
                             if math.hypot(ox - bx_c, oy - by_c) <= 0.35:
                                 continue
                             if len(site_cfg.boundary_polygon) >= 3:
@@ -1367,6 +1422,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--scan-max-steps", type=int, default=0)
     p.add_argument("--scan-dwell-s", type=float, default=1.2)
     p.add_argument("--scan-consecutive", type=int, default=2)
+    p.add_argument("--exclude-file", type=Path, default=None, help="scan360 屏蔽已抓/已跳过 map 坐标 JSON 文件")
+    p.add_argument("--exclude-radius-m", type=float, default=0.28)
     # face-basket / dock-basket / direct-return-basket args
     p.add_argument("--config", type=Path, default=DEFAULT_MISSION_YAML)
     p.add_argument("--map-yaml", type=Path, default=None)
@@ -1422,7 +1479,13 @@ def main() -> int:
             return 3
 
         if args.mode == "back-off":
-            ok, msg = node.execute_reverse_m(float(args.distance_m))
+            def _rear_guard() -> str:
+                rd = node.rear_lidar_min_m(max_age_s=0.8)
+                if rd is not None and float(rd) <= 0.35:
+                    return f"后向激光近障({rd:.2f}m<=0.35m)"
+                return ""
+
+            ok, msg = node.execute_reverse_m(float(args.distance_m), abort_fn=_rear_guard)
             print(f"RL BACK-OFF RESULT: ok={ok} ({msg})", flush=True)
             if args.result_file:
                 atomic_write_json(args.result_file, {"ok": ok, "mode": "back-off", "detail": msg})
@@ -1431,6 +1494,15 @@ def main() -> int:
         if args.mode == "scan360":
             site_cfg = load_patrol_site_config(args.mission_yaml) if args.mission_yaml else None
             allowed = {c.strip() for c in str(args.classes).split(",") if c.strip()}
+            excluded_xy: list[tuple[float, float]] = []
+            if args.exclude_file is not None and Path(args.exclude_file).is_file():
+                try:
+                    edoc = json.loads(Path(args.exclude_file).read_text(encoding="utf-8"))
+                    for pt in (edoc.get("excluded_map_xy") or []):
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            excluded_xy.append((float(pt[0]), float(pt[1])))
+                except Exception:
+                    excluded_xy = []
             auto_steps = max(1, int(math.ceil(360.0 / max(15.0, float(args.scan_step_deg)))))
             steps = int(args.scan_max_steps) if int(args.scan_max_steps) > 0 else auto_steps
             for idx in range(steps):
@@ -1443,10 +1515,18 @@ def main() -> int:
                     args.detector_state_file,
                     allowed,
                     site_cfg=site_cfg,
+                    excluded_map_xy=excluded_xy,
+                    exclude_radius_m=float(args.exclude_radius_m),
                     duration_s=float(args.scan_dwell_s),
                     min_frames=int(args.scan_consecutive),
                 )
                 if hit is not None:
+                    mp = node.lookup_xyyaw("map")
+                    map_xy = None
+                    if mp is not None:
+                        ox = mp[0] + math.cos(mp[2]) * hit.body_x_m - math.sin(mp[2]) * hit.body_y_m
+                        oy = mp[1] + math.sin(mp[2]) * hit.body_x_m + math.cos(mp[2]) * hit.body_y_m
+                        map_xy = [round(float(ox), 4), round(float(oy), 4)]
                     doc = {
                         "ok": True,
                         "found": True,
@@ -1455,6 +1535,7 @@ def main() -> int:
                         "body_y_m": hit.body_y_m,
                         "bearing_deg": hit.bearing_deg,
                         "depth_m": hit.depth_m,
+                        "map_xy": map_xy,
                     }
                     if args.result_file:
                         atomic_write_json(args.result_file, doc)
@@ -1473,6 +1554,23 @@ def main() -> int:
             hint_by: float | None = float(args.hint_body_y) if args.hint_body_y is not None else None
             miss_streak = 0
             near_backed = False
+
+            def _approach_fwd_guard() -> str:
+                return should_abort_object_approach_motion(
+                    "forward",
+                    node.lookup_xyyaw("map"),
+                    site_cfg,
+                    front_lidar_m=node.front_lidar_min_m(max_age_s=0.8),
+                )
+
+            def _approach_rev_guard() -> str:
+                return should_abort_object_approach_motion(
+                    "reverse",
+                    node.lookup_xyyaw("map"),
+                    site_cfg,
+                    rear_lidar_m=node.rear_lidar_min_m(max_age_s=0.8),
+                )
+
             for r_idx in range(1, cfg.max_rounds + 1):
                 if (time.monotonic() - started) > cfg.max_runtime_s:
                     print("RL APPROACH ERROR: runtime exceeded", file=sys.stderr, flush=True)
@@ -1520,7 +1618,7 @@ def main() -> int:
                     final_adv = compute_object_final_advance_m(meas.body_x_m, cfg)
                     if final_adv > 0.005:
                         print(f"[RL 靠近-终段微进] +{final_adv:.3f}m", flush=True)
-                        ok_f, msg_f = node.execute_forward_m(final_adv, timeout_s=15.0)
+                        ok_f, msg_f = node.execute_forward_m(final_adv, timeout_s=15.0, abort_fn=_approach_fwd_guard)
                         print(f"[RL 靠近-终段结果] ok={ok_f} ({msg_f})", flush=True)
                         if not ok_f:
                             return 4
@@ -1548,7 +1646,7 @@ def main() -> int:
                         if new_xy is not None:
                             print(f"[RL 靠近-锚点同步] 转向 {actual_yaw:+.1f}° -> 新锚点(前={new_xy[0]:.2f}m, 左={new_xy[1]:+.2f}m)", flush=True)
                 elif action.kind == "FORWARD":
-                    ok, msg = node.execute_forward_m(action.value)
+                    ok, msg = node.execute_forward_m(action.value, abort_fn=_approach_fwd_guard)
                     if ok:
                         m_f = _re_app.search(r"actual=([+-]?[0-9.]+)", str(msg))
                         actual_fwd = float(m_f.group(1)) if m_f else float(action.value)
@@ -1557,7 +1655,7 @@ def main() -> int:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=actual_fwd)
                 elif action.kind == "REVERSE":
                     near_backed = True
-                    ok, msg = node.execute_reverse_m(action.value)
+                    ok, msg = node.execute_reverse_m(action.value, abort_fn=_approach_rev_guard)
                     if ok:
                         m_r = _re_app.search(r"actual=([+-]?[0-9.]+)", str(msg))
                         actual_rev = float(m_r.group(1)) if m_r else float(action.value)

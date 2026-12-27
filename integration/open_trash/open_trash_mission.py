@@ -108,8 +108,43 @@ STOP_REASON_CN: dict[str, str] = {
     "AREA_CLEAN_EARLY_STOP": "场地内已无剩余目标，安全收工",
     "MAX_ATTEMPTS_REACHED": "已达最大尝试次数上限，安全收工",
     "ARM_NOT_STOWED_SAFE_STOP": "机械臂未确认收回贴背位，拒绝起立安全停机",
+    "GRIPPER_PREFLIGHT_SAFE_STOP": "机械臂贴背位或夹爪开度异常，安全缓趴停机",
     "RETURN_OR_DROP_FAILED": "返篮或投篮异常，已安全缓趴停止",
+    "LOW_BATTERY_SAFE_STOP": "电量或电压低于安全阈值，已安全缓趴保护电池与运控",
+    "OVERHEAT_SAFE_STOP": "电机温度超过运行阈值，已安全缓趴散热",
+    "RL_HEALTH_SAFE_STOP": "RL 运控遥测异常或进入 ESTOP，已安全停机",
+    "FRONT_CAMERA_STALE": "前视视觉流断流或异常，已安全停机避免盲巡",
 }
+
+
+def evaluate_rl_runtime_health(
+    state_doc: dict[str, Any] | None,
+    now_wall: float,
+    *,
+    max_age_s: float = 2.0,
+    max_temp_c: float = 62.0,
+    min_soc_pct: float = 20.0,
+    min_power_v: float = 26.8,
+) -> tuple[bool, str, str]:
+    """多目标循环持续健康看门狗（纯函数）：返回 (ok, stop_reason, detail_cn)。"""
+    if not isinstance(state_doc, dict) or not state_doc.get("tel_fresh"):
+        return False, "RL_HEALTH_SAFE_STOP", "RL 运控遥测未刷新 (tel_fresh=False)"
+    age = float(now_wall) - float(state_doc.get("wall_ts", 0.0))
+    if not (0.0 <= age <= float(max_age_s)):
+        return False, "RL_HEALTH_SAFE_STOP", f"RL 运控遥测已过期 ({age:.2f}s > {max_age_s:.1f}s)"
+    fsm = int(state_doc.get("fsm", -1))
+    if fsm == 4:
+        return False, "RL_HEALTH_SAFE_STOP", "板端 RL 控制器进入 ESTOP (fsm=4)"
+    max_t = state_doc.get("max_temp")
+    if isinstance(max_t, (int, float)) and math.isfinite(float(max_t)) and float(max_t) >= float(max_temp_c):
+        return False, "OVERHEAT_SAFE_STOP", f"电机最高温度 {float(max_t):.1f}°C >= {max_temp_c:.1f}°C"
+    soc = state_doc.get("soc")
+    if isinstance(soc, (int, float)) and math.isfinite(float(soc)) and float(soc) > 0.0 and float(soc) < float(min_soc_pct):
+        return False, "LOW_BATTERY_SAFE_STOP", f"电池电量 {float(soc):.0f}% < {min_soc_pct:.0f}%"
+    power_v = state_doc.get("power_v")
+    if isinstance(power_v, (int, float)) and math.isfinite(float(power_v)) and float(power_v) > 1.0 and float(power_v) < float(min_power_v):
+        return False, "LOW_BATTERY_SAFE_STOP", f"电池电压 {float(power_v):.2f}V < {min_power_v:.1f}V"
+    return True, "", "ok"
 
 
 def trash_cn(label: str | None) -> str:
@@ -129,7 +164,7 @@ class OpenTrashMissionController:
         adapter: MissionRobotAdapter,
         target_count: int = 0,
         max_attempts: int | None = None,
-        backoff_after_drop_m: float = 0.35,
+        backoff_after_drop_m: float = 0.45,
         resume: bool = False,
         direct_patrol_only: bool = False,
     ) -> None:
@@ -143,6 +178,7 @@ class OpenTrashMissionController:
         self.backoff_after_drop_m = float(backoff_after_drop_m)
         self.direct_patrol_only = bool(direct_patrol_only)
         self._need_backoff_before_next_cycle = False
+        self._last_acquire_error: str | None = None
         self._nav_fail_counts: dict[str, int] = {}
 
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -335,8 +371,11 @@ class OpenTrashMissionController:
                     self.memory.set_status(hint.id, "GONE")
                     continue
 
-            # 优先级 3：确定性 WP1..WP4 巡检兜底；命中目标后直接靠近抓取，同时将沿途其他合法候选入队
+            # 优先级 3：确定性北侧 3 视点巡检 + 360° 补盲兜底
             patrol_res = self.adapter.run_patrol_sweep(self.memory)
+            if patrol_res == "CAMERA_STALE":
+                self._last_acquire_error = "FRONT_CAMERA_STALE"
+                return None
             if patrol_res == "RETRY_PATROL":
                 if patrol_abort_retries < 1:
                     patrol_abort_retries += 1
@@ -353,9 +392,12 @@ class OpenTrashMissionController:
                     return found_entry, found_body_xyz
                 return None
             if patrol_res:
+                # direct_patrol_only 模式下禁止因沿途未确认候选 (extra_added>0) 触发无意义死循环重巡
+                if self.direct_patrol_only:
+                    return None
                 deferred_ids.clear()
                 continue
-            if deferred_ids:
+            if deferred_ids and not self.direct_patrol_only:
                 # 全部视点巡检完未见新目标，但尚有一次导航偶发延后的已知候选，放开做最后一次尝试
                 deferred_ids.clear()
                 continue
@@ -398,18 +440,31 @@ class OpenTrashMissionController:
             if int(self.ledger["total_attempts"]) >= self.max_attempts:
                 return self._finish_with_safe_posture("MAX_ATTEMPTS_REACHED")
 
-            # 若上一轮刚在黄篮前投完且尚未满额，此时才起身温和倒退离开篮沿
+            # 每轮循环开头持续核验电量、电机温度与 RL 健康态（防长跑低电/过热失稳）
+            health_fn = getattr(self.adapter, "check_runtime_health", None)
+            if callable(health_fn):
+                ok_h, stop_code, detail_cn = health_fn()
+                if not ok_h:
+                    print(f"[运行健康门禁阻断] {stop_code}: {detail_cn}", file=sys.stderr, flush=True)
+                    return self._finish_with_safe_posture(stop_code or "RL_HEALTH_SAFE_STOP")
+
+            # 若上一轮刚在黄篮前投完且尚未满额，此时才起身稳退 0.45m 并原地掉头面向场地北侧
             if self._need_backoff_before_next_cycle:
-                self._set_phase("PATROL", "起立离篮准备下一轮", "正在校验机械臂贴背并起立后退离开篮沿…", current_target="", new_cycle=True)
+                self._set_phase("PATROL", "起立离篮并转向场地", "正在校验机械臂贴背、起立稳退 0.45m 并原地掉头面向场地…", current_target="", new_cycle=True)
                 self.adapter.stand_up()
                 if self.backoff_after_drop_m > 0.01:
-                    self.adapter.back_off_from_basket(self.backoff_after_drop_m)
+                    depart_fn = getattr(self.adapter, "depart_basket_for_next_cycle", None)
+                    if callable(depart_fn):
+                        depart_fn(self.backoff_after_drop_m)
+                    else:
+                        self.adapter.back_off_from_basket(self.backoff_after_drop_m)
                 self._need_backoff_before_next_cycle = False
 
             self._set_phase("PATROL", "巡检搜索目标", "正在巡检区域内搜寻目标物体（碗 / 黄色立方体 / 废纸团 / 西葫芦 / 香蕉）…", current_target="")
+            self._last_acquire_error = None
             acquired = self._acquire_next_verified_target()
             if acquired is None:
-                return self._finish_with_safe_posture("AREA_CLEAN_EARLY_STOP")
+                return self._finish_with_safe_posture(self._last_acquire_error or "AREA_CLEAN_EARLY_STOP")
 
             entry, anchor_body_xyz = acquired
             t_disp = f"{entry.id} · {trash_cn(entry.label)}"
@@ -985,6 +1040,26 @@ class LiveGo2RobotAdapter:
             return
         subprocess.run(["bash", str(INTEGRATION_DIR / "go2_posture.sh"), "lie", "--wireless"], check=True, timeout=30.0)
 
+    def check_runtime_health(self) -> tuple[bool, str, str]:
+        """每轮循环开头持续核验 RL 遥测、电量、温度以及前视视觉流存活状态。"""
+        if not self.execute:
+            return True, "", "dry-run"
+        if self.motion_backend == "rl":
+            state_path = Path(os.environ.get("GO2_RL_BRIDGE_STATE_FILE", "/tmp/go2_rl_bridge_state.json"))
+            st_doc = None
+            if state_path.is_file():
+                try:
+                    st_doc = json.loads(state_path.read_text(encoding="utf-8"))
+                except Exception:
+                    st_doc = None
+            ok_rl, code_rl, msg_rl = evaluate_rl_runtime_health(st_doc, time.time())
+            if not ok_rl:
+                return False, code_rl, msg_rl
+        st_cam = self._read_state(max_age_s=6.0)
+        if not st_cam or st_cam.get("camera_ok") is not True:
+            return False, "FRONT_CAMERA_STALE", "前视视觉状态文件已超过 6s 未刷新或 camera_ok!=true"
+        return True, "", "ok"
+
     def back_off_from_basket(self, distance_m: float) -> None:
         if not self.execute:
             print(f"[DRY-RUN] back_off_from_basket({distance_m:.2f}m, backend={self.motion_backend})", flush=True)
@@ -1000,6 +1075,23 @@ class LiveGo2RobotAdapter:
             )
         finally:
             self._release_avoidance_off()
+
+    def depart_basket_for_next_cycle(self, distance_m: float) -> None:
+        """投篮后安全离篮两步法：① 激光防撞稳退 0.45m 脱离黄篮 0.78m 警戒圈；② 原地掉头面向场地正北。"""
+        self.back_off_from_basket(distance_m)
+        if not self.execute or self.motion_backend != "rl":
+            return
+        print("[离篮转向] 已脱离黄篮警戒圈，原地掉头面向北侧巡检场地 (1.85, 1.35)...", flush=True)
+        res = self._run_ros_bash(
+            f'/usr/bin/python3 "{INTEGRATION_DIR / "rl_chassis_actions.py"}" '
+            f'--mode face-point --target-x 1.85 --target-y 1.35 '
+            f'--skip-if-within-deg 35.0 --yaw-tolerance-deg 20.0 '
+            f'--execute --confirm GO2_OBJECT_LOOK_MOVE',
+            timeout=25.0,
+            check=False,
+        )
+        if res.returncode != 0:
+            print(f"[离篮转向告警] face-point 返回 rc={res.returncode}，继续由巡检安全护栏接管。", flush=True)
 
     def _excluded_map_points(self, memory: SpatialTrashMemory | None = None) -> list[list[float]]:
         mem = memory if memory is not None else self.memory
@@ -1475,10 +1567,69 @@ class LiveGo2RobotAdapter:
                     )
                     return entry_obj, (bx, by, bz)
                 return True
-        if extra_added > 0:
-            return True
+        if res.returncode == 12 or doc.get("reason") == "front_camera_stale":
+            print("[巡检中止] 前视视觉流断流超过 6s，拒绝误报清场。", file=sys.stderr, flush=True)
+            return "CAMERA_STALE"
         if doc.get("reason") == "nav2_aborted_consecutive":
             return "RETRY_PATROL"
+
+        # 确定性 3 航点沿途未命中时：在当前安全北侧点执行 1 次 RL 360° 原地环视补盲，彻底消除西侧/对角漏扫
+        if self.motion_backend == "rl":
+            self._step_idx += 1
+            scan_file = self.run_dir / f"step_{self._step_idx:02d}_scan360.json"
+            print("[巡检 360° 补盲] 北侧 3 航点沿途未命中，当前安全点启动 RL 360° 原地环视补扫...", flush=True)
+            scan_res = self._run_ros_bash(
+                f'/usr/bin/python3 "{INTEGRATION_DIR / "rl_chassis_actions.py"}" '
+                f'--mode scan360 --classes "{classes_csv}" '
+                f'--detector-state-file "{self.detector_state_file}" '
+                f'--mission-yaml "{self.mission_yaml}" '
+                f'--exclude-file "{excl_file}" '
+                f'--result-file "{scan_file}" '
+                f'--scan-step-deg 45.0 --scan-max-steps 8 --scan-dwell-s 1.1 --scan-consecutive 2 '
+                f'--execute --confirm GO2_OBJECT_LOOK_MOVE',
+                timeout=55.0,
+                check=False,
+            )
+            if scan_res.returncode == 0 and scan_file.is_file():
+                try:
+                    sdoc = json.loads(scan_file.read_text(encoding="utf-8"))
+                except Exception:
+                    sdoc = {}
+                if sdoc.get("found"):
+                    cls_name = str(sdoc.get("class_name") or "plastic bottle")
+                    bx = float(sdoc.get("body_x_m", 0.0) or 0.0)
+                    by = float(sdoc.get("body_y_m", 0.0) or 0.0)
+                    mxy = sdoc.get("map_xy")
+                    if isinstance(mxy, list) and len(mxy) == 2:
+                        mx, my = float(mxy[0]), float(mxy[1])
+                    else:
+                        rp = self.get_robot_pose_xyyaw()
+                        mx = rp[0] + math.cos(rp[2]) * bx - math.sin(rp[2]) * by
+                        my = rp[1] + math.sin(rp[2]) * bx + math.cos(rp[2]) * by
+                    self._last_found_xy = (mx, my)
+                    with memory._lock:
+                        entry_obj = TrashMemoryEntry(
+                            id=memory._new_id(),
+                            label=cls_name,
+                            map_x=mx,
+                            map_y=my,
+                            status="CONFIRMED",
+                            static_obs_count=3,
+                            last_seen_ts=time.time(),
+                            static_samples_xy=[[mx, my]],
+                        )
+                        memory.entries.append(entry_obj)
+                        memory.save()
+                    if bx > 0.05:
+                        print(
+                            f"[360°补盲->GRASP] 原地环视锁定 {entry_obj.id}({trash_cn(cls_name)}) "
+                            f"body=({bx:.2f},{by:+.2f}) -> 直接靠近抓取！",
+                            flush=True,
+                        )
+                        return entry_obj, (bx, by, 0.05)
+
+        if extra_added > 0:
+            return True
         return False
 
     def approach_locked_target(
@@ -1690,8 +1841,8 @@ class LiveGo2RobotAdapter:
                 print(f"[RETURN ABORT] 底盘非站立健康态 ({stand_reason})，禁止重试返篮/倒车！", file=sys.stderr, flush=True)
                 return False
             if rc == 3:
-                print(f"[RETURN RETRY {r_try}/3] 起步预检被拦(code=3)，温和直退 0.25m 后重试...", flush=True)
-                self.back_off_from_basket(0.250)
+                print("[RETURN ABORT] 返篮预检被拦(code=3，高温/定位异常/端口冲突)，停止盲目重试并安全收工。", file=sys.stderr, flush=True)
+                return False
             elif rc in (5, 7):
                 print(f"[RETURN RETRY {r_try}/3] 视觉停靠偶发未收敛(code={rc})，重新接管...", flush=True)
             else:

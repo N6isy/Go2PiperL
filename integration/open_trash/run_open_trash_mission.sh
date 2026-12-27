@@ -46,12 +46,10 @@ STARTED_FRONT_PID=""
 cleanup() {
   if [[ -n "$STARTED_FRONT_PID" ]]; then
     kill "$STARTED_FRONT_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$STARTED_SERVER_PID" ]]; then
-    kill "$STARTED_SERVER_PID" 2>/dev/null || true
+    wait "$STARTED_FRONT_PID" 2>/dev/null || true
   fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 if [[ "$IS_DRY_RUN" != true ]]; then
   # 0. 清理残留 front_yoloe_detector 进程，避免多实例抢占/污染 state 文件
@@ -172,9 +170,14 @@ if [[ "$MOTION_BACKEND" == "rl" || "$MOTION_BACKEND" == "RL" ]]; then
   unset ROS_LOCALHOST_ONLY
 fi
 
-exec "$SYSTEM_PY" "$SCRIPT_DIR/open_trash_mission.py" \
+# 严禁使用 exec 替换当前 shell，否则上方 trap cleanup EXIT 永远不会触发导致 front_yoloe_detector 后台泄漏
+set +e
+"$SYSTEM_PY" "$SCRIPT_DIR/open_trash_mission.py" \
   --run-dir "$RUN_DIR" \
   --prompts-config "$PROMPTS_CONFIG" \
   --detector-state-file "$STATE_FILE" \
   --dev-yoloe-wrist-url "http://${DEV_IP}:${YOLOE_PORT}/infer_wrist" \
   "$@"
+MISSION_RC=$?
+set -e
+exit "$MISSION_RC"

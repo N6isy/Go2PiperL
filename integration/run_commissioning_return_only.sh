@@ -199,10 +199,11 @@ if ! env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_PROMPT_MODIFIER -u VIRTUA
     set -eo pipefail
     export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}"
     export ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"
+    [[ "'"$RL_MODE"'" != true ]] || export GO2_MOTION_BACKEND=rl
     set +u
     source "'$GO2_SETUP'"
     set -u
-      export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}" ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"; [[ -z "${ROS_CYCLONE_URI:-}" ]] || export CYCLONEDDS_URI="$ROS_CYCLONE_URI"
+    export UNITREE_NET_IFACE="${ROS_NET_IFACE:-wlp4s0}" ROS_DOMAIN_ID="${ROS_DOMAIN_VAL:-0}"; [[ -z "${ROS_CYCLONE_URI:-}" ]] || export CYCLONEDDS_URI="$ROS_CYCLONE_URI"
     exec /usr/bin/python3 "'$SCRIPT_DIR'/piper_return_guard.py" --check-thermal --timeout 6.0
   '; then
   echo "Return refused: Go2 motor temperature is in the danger zone (>=65°C) or /lowstate is unavailable." >&2

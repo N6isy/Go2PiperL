@@ -220,9 +220,9 @@ def evaluate_piper_carry_state(
             f"PiPER-L 未处于贴背平衡位（最大关节偏差 {max_delta:.1f}° > {max_joint_delta_deg:.1f}°）",
             info,
         )
+    if not all_enabled:
+        return False, "PiPER-L 存在未使能关节，禁止 Go2 起立或移动", info
     if require_payload:
-        if not all_enabled:
-            return False, "PiPER-L 携物模式下存在未使能关节，拒绝移动", info
         if gripper_mm is None or gripper_mm < min_held_gripper_mm:
             return (
                 False,
@@ -232,7 +232,47 @@ def evaluate_piper_carry_state(
     return True, "PiPER-L 贴背平衡姿态核验通过", info
 
 
+def check_rl_bridge_thermal_file(
+    state_file: Path | None = None,
+    *,
+    warn_c: int = 55,
+    danger_c: int = 65,
+    max_age_s: float = 2.0,
+) -> tuple[int, str]:
+    """RL 模式下直接读取本机桥接状态文件核验电机温度与 FSM 健康态，避免额外依赖 ROS /lowstate 转发。"""
+    path = state_file or Path(os.environ.get("GO2_RL_BRIDGE_STATE_FILE", "/tmp/go2_rl_bridge_state.json"))
+    if not path.is_file():
+        return 2, f"RL 桥接遥测文件不存在 ({path})"
+    try:
+        st = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return 2, f"RL 桥接遥测文件不可读 ({exc})"
+    if not isinstance(st, dict) or not st.get("tel_fresh"):
+        return 2, "RL 桥接遥测未刷新 (tel_fresh=False)"
+    age = time.time() - float(st.get("wall_ts", 0.0))
+    if not (0.0 <= age <= float(max_age_s)):
+        return 2, f"RL 桥接遥测已过期 (age={age:.2f}s > {max_age_s:.1f}s)"
+    fsm = int(st.get("fsm", -1))
+    if fsm == 4:
+        return 3, "RL 底盘处于 ESTOP (fsm=4)，拒绝移动"
+    max_temp = st.get("max_temp")
+    if not isinstance(max_temp, (int, float)) or not math.isfinite(float(max_temp)) or float(max_temp) < 0.0:
+        return 2, "RL 桥接遥测缺少有效电机温度 max_temp"
+    temp_f = float(max_temp)
+    soc = st.get("soc")
+    soc_txt = f"{float(soc):.0f}%" if isinstance(soc, (int, float)) else "n/a"
+    if temp_f >= float(danger_c):
+        return 3, f"GO2 THERMAL GUARD (RL UDP): max={temp_f:.1f}°C >= {danger_c}°C battery={soc_txt} -> 高温阻断"
+    level_txt = "温度偏高" if temp_f >= float(warn_c) else "健康区间"
+    return 0, f"GO2 THERMAL GUARD (RL UDP): max={temp_f:.1f}°C battery={soc_txt} fsm={st.get('fsm_name')} -> {level_txt}"
+
+
 def _cli_check_thermal(timeout_s: float, warn_c: int, danger_c: int) -> int:
+    if str(os.environ.get("GO2_MOTION_BACKEND", "")).strip().lower() == "rl":
+        rc, msg = check_rl_bridge_thermal_file(warn_c=warn_c, danger_c=danger_c)
+        stream = sys.stdout if rc == 0 else sys.stderr
+        print(msg, file=stream, flush=True)
+        return rc
     wireless_xml = Path(__file__).resolve().parent / "config" / "cyclonedds_wireless.xml"
     if "CYCLONEDDS_URI" not in os.environ and wireless_xml.is_file():
         os.environ["CYCLONEDDS_URI"] = f"file://{wireless_xml}"
