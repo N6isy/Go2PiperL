@@ -77,7 +77,8 @@ class PatrolControllerConfig:
     stations: tuple[PatrolStation, ...] = SCHEME_B_STATIONS
     station_arrive_tol_m: float = 0.25
     min_map_clearance_m: float = 0.34
-    basket_transit_keepout_m: float = 0.68
+    # 规划禁区必须严格大于运行时黄篮护栏半径 (0.78m)，避免“规划放行、运行护栏拦截”自己人打架
+    basket_transit_keepout_m: float = 0.88
     front_lidar_stop_m: float = 0.42
     max_detect_body_x_m: float = 2.25
     spin_speed_rps: float = 0.28
@@ -129,6 +130,32 @@ def plan_patrol_station_order(
     return [st1, st2, st3, *rest]
 
 
+def compute_basket_radial_escape_point(
+    cur_xy: tuple[float, float],
+    basket_xy: tuple[float, float],
+    *,
+    escape_radius_m: float = 0.92,
+    min_y_m: float = 0.45,
+) -> tuple[float, float]:
+    """计算从黄篮边缘沿径向正背离黄篮、进入北侧开阔安全区的脱困点 (x, y)。
+
+    无论从正北、东北(+35°)还是西北(+145°)投篮，脱困点均保证夹角为大钝角严格远离黄篮且远离南桌沿。
+    """
+    cx, cy = float(cur_xy[0]), float(cur_xy[1])
+    bx, by = float(basket_xy[0]), float(basket_xy[1])
+    dx, dy = cx - bx, cy - by
+    ang_deg = math.degrees(math.atan2(dy, dx)) if math.hypot(dx, dy) > 1e-4 else 90.0
+    # 先钳位到允许开阔扇区，并抬高到满足 y >= min_y_m 的最小仰角
+    sin_min = clamp((float(min_y_m) - by) / max(float(escape_radius_m), 0.30), 0.42, 0.95)
+    min_ang = math.degrees(math.asin(sin_min))
+    eff_deg = clamp(ang_deg, min_ang, 180.0 - min_ang)
+    rad = math.radians(eff_deg)
+    return (
+        round(bx + float(escape_radius_m) * math.cos(rad), 3),
+        round(by + float(escape_radius_m) * math.sin(rad), 3),
+    )
+
+
 def plan_station_transit_legs(
     cur_xy: tuple[float, float],
     target_xy: tuple[float, float],
@@ -136,7 +163,7 @@ def plan_station_transit_legs(
     site_cfg: PatrolSiteConfig,
     cfg: PatrolControllerConfig = PatrolControllerConfig(),
 ) -> tuple[bool, list[tuple[float, float]], str]:
-    """规划从当前坐标到目标观察站的无碰撞直行折线段（最多 2 段，自动经 ST2_mid 绕过黄篮禁区）。
+    """规划从当前坐标到目标观察站的无碰撞直行折线段（自动径向离篮脱困 + 中北过桥避篮）。
 
     返回 (feasible, waypoints_xy, reason)。feasible=False 时外层无缝回退 Nav2 绕障。
     """
@@ -150,13 +177,13 @@ def plan_station_transit_legs(
     def _leg_ok(p0: tuple[float, float], p1: tuple[float, float]) -> tuple[bool, str]:
         d_b = segment_point_min_distance_m(p0, p1, (bx, by))
         if d_b < float(cfg.basket_transit_keepout_m):
-            # 允许从黄篮边缘背向驶离进入北侧安全观察站（终点明显更远且路线方向远离黄篮）
+            # 只要终点更远且路线方向与黄篮成钝角 (cos <= -0.05，严格远离黄篮)，即允许离篮脱困
             d0 = math.hypot(p0[0] - bx, p0[1] - by)
             d1 = math.hypot(p1[0] - bx, p1[1] - by)
             leg_yaw = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
             ang_b = math.atan2(by - p0[1], bx - p0[0])
-            departing_basket = math.cos(normalize_angle_rad(ang_b - leg_yaw)) < -0.20
-            if not (d1 > d0 + 0.15 and departing_basket):
+            departing_basket = math.cos(normalize_angle_rad(ang_b - leg_yaw)) <= -0.05
+            if not (d1 > d0 + 0.12 and departing_basket):
                 return False, f"直连擦近黄篮({d_b:.2f}m<{cfg.basket_transit_keepout_m:.2f}m)"
         if occ_map is not None:
             clear_ok, min_clr = check_straight_line_clearance(
@@ -169,6 +196,21 @@ def plan_station_transit_legs(
     ok1, why1 = _leg_ok((cx, cy), (tx, ty))
     if ok1:
         return True, [(tx, ty)], "直线无障碍直通"
+
+    # 若起点贴近黄篮警戒圈 (<= 0.88m)，先插入径向正背离黄篮脱困点 (R=0.96m, y>=0.60m)
+    dist_start_b = math.hypot(cx - bx, cy - by)
+    if dist_start_b <= float(cfg.basket_transit_keepout_m):
+        esc = compute_basket_radial_escape_point((cx, cy), (bx, by), escape_radius_m=0.96, min_y_m=0.60)
+        ok_esc, _ = _leg_ok((cx, cy), esc)
+        if ok_esc:
+            ok_after, _ = _leg_ok(esc, (tx, ty))
+            if ok_after:
+                return True, [esc, (tx, ty)], f"先径向离篮脱困至{esc}再直达目标站"
+            bridge = (1.95, 0.92)
+            ok_eb, _ = _leg_ok(esc, bridge)
+            ok_bt, _ = _leg_ok(bridge, (tx, ty))
+            if ok_eb and ok_bt:
+                return True, [esc, bridge, (tx, ty)], f"先径向脱困至{esc}再经中北桥接点安全绕篮"
 
     # 若直连擦黄篮或局部擦障，尝试经中北高点桥接点 (1.95, 0.92) 两段过桥
     bridge = (1.95, 0.92)
@@ -392,20 +434,29 @@ class PatrolController:
 
         matched = _sample_window(float(self.cfg.verify_duration_s))
 
-        # 防旋转边缘滑出误杀：若左转(+1)在右边缘(>17°)或右转(-1)在左边缘(<-17°)刹停后未见，回摆 12° 再核 1 次
-        if len(matched) < int(self.cfg.verify_min_hits) and from_spin_dir != 0:
+        # 防边缘急停滑出误杀：旋转出画边缘或直行左右边缘 (|brg|>=17°) 急停后因刹停惯性滑出画幅时，向目标侧微转 12° 接回再核 1 次
+        if len(matched) < int(self.cfg.verify_min_hits):
             brg = float(suspect.get("bearing_deg", 0.0))
-            exiting_edge = (from_spin_dir > 0 and brg >= float(self.cfg.edge_recenter_bearing_deg)) or (
-                from_spin_dir < 0 and brg <= -float(self.cfg.edge_recenter_bearing_deg)
-            )
-            if exiting_edge:
-                back_deg = -float(from_spin_dir) * float(self.cfg.edge_recenter_step_deg)
+            need_recenter = False
+            recenter_deg = 0.0
+            if from_spin_dir != 0:
+                exiting_edge = (from_spin_dir > 0 and brg >= float(self.cfg.edge_recenter_bearing_deg)) or (
+                    from_spin_dir < 0 and brg <= -float(self.cfg.edge_recenter_bearing_deg)
+                )
+                if exiting_edge:
+                    need_recenter = True
+                    recenter_deg = -float(from_spin_dir) * float(self.cfg.edge_recenter_step_deg)
+            elif abs(brg) >= float(self.cfg.edge_recenter_bearing_deg):
+                need_recenter = True
+                # bearing > 0 表示目标在右侧 -> 右转 (-deg) 接回；bearing < 0 表示目标在左侧 -> 左转 (+deg) 接回
+                recenter_deg = -float(self.cfg.edge_recenter_step_deg) if brg > 0.0 else float(self.cfg.edge_recenter_step_deg)
+            if need_recenter:
                 print(
-                    f"[巡检边缘回接] {patrol_label_cn(suspect['class_name'])} 在出画边缘(偏角={brg:+.1f}°)刹停，"
-                    f"反向微回 {back_deg:+.1f}° 复核…",
+                    f"[巡检边缘回接] {patrol_label_cn(suspect['class_name'])} 在画幅边缘(偏角={brg:+.1f}°)急停，"
+                    f"微转 {recenter_deg:+.1f}° 接回中央复核…",
                     flush=True,
                 )
-                ok_b, _ = self.node.execute_turn_deg(back_deg)
+                ok_b, _ = self.node.execute_turn_deg(recenter_deg)
                 if ok_b:
                     matched = _sample_window(max(0.75, float(self.cfg.verify_duration_s) * 0.8))
 

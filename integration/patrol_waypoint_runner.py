@@ -87,12 +87,12 @@ def should_abort_patrol_near_basket(
         return False, ""
     ang_to_basket = math.atan2(by - ry, bx - rx)
     cos_align = math.cos(normalize_angle_rad(ang_to_basket - ryaw))
-    # 车头与黄篮夹角 > 104.5°（cos < -0.25）说明正在明确背向黄篮驶入开阔场地 -> 放行脱困
-    if cos_align < -0.25:
+    # 车头与黄篮夹角 >= 93°（cos <= -0.05）说明正在严格背向/远离黄篮驶入开阔场地 -> 放行脱困
+    if cos_align <= -0.05:
         return False, ""
     if dist <= 0.62:
-        return True, f"巡检底盘距黄篮仅 {dist:.2f}m <= 0.62m 且未背向远离，强制急停防撞篮"
-    if cos_align > -0.15:
+        return True, f"巡检底盘距黄篮仅 {dist:.2f}m <= 0.62m 且未远离黄篮，强制急停防撞篮"
+    if cos_align > -0.05:
         return True, f"巡检底盘逼近黄篮 ({dist:.2f}m <= {guard_radius_m:.2f}m, 朝向趋近)，立即急停切安全北侧航点"
     return False, ""
 

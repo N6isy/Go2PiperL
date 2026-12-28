@@ -499,7 +499,7 @@ class OpenTrashMissionController:
                 self._clear_approach_lock()
 
             if not approach_ok:
-                self.memory.record_attempt_failure(entry.id, force_skip=False)
+                self.memory.record_attempt_failure(entry.id, force_skip=self.direct_patrol_only)
                 continue
 
             # 2) 趴下 + 板端 auto_geometry 通用抓取（若因过近顶到狗头下巴，2 秒直退 0.10m 后原地重抓 1 次）
@@ -1080,15 +1080,22 @@ class LiveGo2RobotAdapter:
             self._release_avoidance_off()
 
     def depart_basket_for_next_cycle(self, distance_m: float) -> None:
-        """投篮后安全离篮两步法：① 激光防撞稳退 0.45m 脱离黄篮 0.78m 警戒圈；② 原地掉头面向场地正北。"""
+        """投篮后安全离篮两步法：① 激光防撞稳退 0.45m；② 按当前侧向动态计算径向脱困方向原地掉头面向开阔场地。"""
         self.back_off_from_basket(distance_m)
         if not self.execute or self.motion_backend != "rl":
             return
-        print("[离篮转向] 已脱离黄篮警戒圈，原地掉头面向北侧巡检场地 (1.85, 1.35)...", flush=True)
+        from integration.patrol_controller import compute_basket_radial_escape_point
+
+        cur_pose = self.get_robot_pose_xyyaw()
+        basket_xy = self.memory.basket_center_xy if self.memory is not None else (1.849, -0.216)
+        fx, fy = compute_basket_radial_escape_point(
+            (cur_pose[0], cur_pose[1]), basket_xy, escape_radius_m=1.15, min_y_m=0.65
+        )
+        print(f"[离篮转向] 已脱离篮沿，原地掉头面向径向开阔脱困方向 ({fx:.2f}, {fy:.2f})...", flush=True)
         res = self._run_ros_bash(
             f'/usr/bin/python3 "{INTEGRATION_DIR / "rl_chassis_actions.py"}" '
-            f'--mode face-point --target-x 1.85 --target-y 1.35 '
-            f'--skip-if-within-deg 35.0 --yaw-tolerance-deg 20.0 '
+            f'--mode face-point --target-x {fx:.3f} --target-y {fy:.3f} '
+            f'--skip-if-within-deg 30.0 --yaw-tolerance-deg 18.0 '
             f'--execute --confirm GO2_OBJECT_LOOK_MOVE',
             timeout=25.0,
             check=False,

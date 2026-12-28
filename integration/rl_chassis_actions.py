@@ -605,6 +605,43 @@ def should_abort_object_approach_motion(
     return ""
 
 
+def evaluate_approach_blocked_progress(
+    action_kind: str,
+    actual_m: float,
+    early_stopped: bool,
+    meas: ObjectMeasurement | None,
+    blocked_streak: int,
+) -> tuple[str, int, str]:
+    """靠近物体阶段遇防撞护栏提前刹停时的防死循环决策（纯函数）。
+
+    返回 (decision, new_blocked_streak, reason)：
+      - 'ACCEPT_AS_DONE': 后退受阻但物体已对正且在可抓距离 [0.36, 0.56]m 内，直接收口趴下抓；
+      - 'ABORT_BLOCKED' : 连续 2 轮被防撞护栏卡死零进展，立即跳过不空转 8 轮；
+      - 'CONTINUE'      : 正常推进。
+    """
+    if early_stopped and float(actual_m) < 0.03:
+        if (
+            str(action_kind) == "REVERSE"
+            and meas is not None
+            and 0.36 <= float(meas.body_x_m) <= 0.56
+            and abs(float(meas.bearing_deg)) <= 8.5
+        ):
+            return (
+                "ACCEPT_AS_DONE",
+                0,
+                f"后退遇后障受限但目标已在可抓区间 (前={meas.body_x_m:.2f}m, 偏角={meas.bearing_deg:+.1f}°)，直接就位抓取",
+            )
+        new_streak = int(blocked_streak) + 1
+        if new_streak >= 2:
+            return (
+                "ABORT_BLOCKED",
+                new_streak,
+                f"连续 {new_streak} 轮 {action_kind} 被防撞护栏阻挡且位移 <3cm，提前退出避免空转",
+            )
+        return "CONTINUE", new_streak, "单次防撞提前停，允许下轮重估"
+    return "CONTINUE", 0, ""
+
+
 def _create_rl_motion_node(profile: RlServoProfile, state_file: Path):
     import rclpy
     from geometry_msgs.msg import Twist
@@ -1554,6 +1591,7 @@ def main() -> int:
             hint_by: float | None = float(args.hint_body_y) if args.hint_body_y is not None else None
             miss_streak = 0
             near_backed = False
+            blocked_streak = 0
 
             def _approach_fwd_guard() -> str:
                 return should_abort_object_approach_motion(
@@ -1653,6 +1691,12 @@ def main() -> int:
                         sync_approach_lock_file(args.lock_file, delta_forward_m=actual_fwd)
                         if hint_bx is not None and hint_by is not None:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=actual_fwd)
+                        dec, blocked_streak, why_b = evaluate_approach_blocked_progress(
+                            "FORWARD", actual_fwd, "[early_stop=" in str(msg), meas, blocked_streak
+                        )
+                        if dec == "ABORT_BLOCKED":
+                            print(f"[RL 靠近-防空转退出] {why_b}", flush=True)
+                            return 4
                 elif action.kind == "REVERSE":
                     near_backed = True
                     ok, msg = node.execute_reverse_m(action.value, abort_fn=_approach_rev_guard)
@@ -1662,6 +1706,26 @@ def main() -> int:
                         sync_approach_lock_file(args.lock_file, delta_forward_m=-actual_rev)
                         if hint_bx is not None and hint_by is not None:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=-actual_rev)
+                        dec, blocked_streak, why_b = evaluate_approach_blocked_progress(
+                            "REVERSE", actual_rev, "[early_stop=" in str(msg), meas, blocked_streak
+                        )
+                        if dec == "ACCEPT_AS_DONE":
+                            print(f"[RL 靠近-原地就位] {why_b}", flush=True)
+                            if args.result_file and meas is not None:
+                                atomic_write_json(
+                                    args.result_file,
+                                    {
+                                        "ok": True,
+                                        "mode": "approach",
+                                        "anchor_body_x_m": meas.body_x_m,
+                                        "anchor_body_y_m": meas.body_y_m,
+                                        "final_advance_m": 0.0,
+                                    },
+                                )
+                            return 0
+                        if dec == "ABORT_BLOCKED":
+                            print(f"[RL 靠近-防空转退出] {why_b}", flush=True)
+                            return 4
                 else:
                     return 4
                 print(f"[RL 靠近-执行] ok={ok} ({msg})", flush=True)
