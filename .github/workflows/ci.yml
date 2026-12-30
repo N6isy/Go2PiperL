@@ -1,0 +1,105 @@
+name: Go2PiperL CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline-checks:
+    name: offline-checks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system Python 3.10 offline test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            python3-pytest \
+            python3-numpy \
+            python3-yaml \
+            python3-opencv \
+            python3-scipy \
+            python3-pil
+
+      - name: Bash & Python syntax and symtable checks
+        run: |
+          bash -n go2piper.sh scripts/load_local_env.sh \
+            integration/open_trash/run_open_trash_mission.sh \
+            integration/run_task_dashboard.sh \
+            integration/run_commissioning_return_only.sh
+          /usr/bin/python3 -m py_compile \
+            vision/depth_foreground_detector.py \
+            vision/open_vocab_yoloe_server.py \
+            integration/open_trash/front_yoloe_detector.py \
+            integration/open_trash/open_trash_mission.py \
+            integration/patrol_controller.py \
+            integration/patrol_waypoint_runner.py \
+            integration/basket_return_controller.py \
+            integration/rl_chassis_actions.py \
+            integration/hardware/wifi/board_multi_client_routing.py \
+            manipulation/piper_l/piper_l_task/go2_runtime.py \
+            manipulation/piper_l/tools/prepare_go2_system.py
+          /usr/bin/python3 -c '
+          import symtable
+          from pathlib import Path
+          files = [
+              "vision/depth_foreground_detector.py",
+              "vision/open_vocab_yoloe_server.py",
+              "integration/open_trash/front_yoloe_detector.py",
+              "integration/open_trash/open_trash_mission.py",
+              "integration/patrol_controller.py",
+              "integration/patrol_waypoint_runner.py",
+              "integration/basket_return_controller.py",
+              "integration/rl_chassis_actions.py",
+              "integration/hardware/wifi/board_multi_client_routing.py",
+          ]
+          for fp in files:
+              symtable.symtable(Path(fp).read_text(encoding="utf-8"), fp, "exec")
+          print(f"SYMTABLE_OK: {len(files)} modules")
+          '
+
+      - name: Verify 18 calibration & safety hash locks
+        run: |
+          /usr/bin/python3 -c '
+          import hashlib, json
+          from pathlib import Path
+          scene = json.loads(Path("manipulation/piper_l/config/go2_stationary_scene.json").read_text(encoding="utf-8"))
+          checked = 0
+          for section in ("preserved_sha256", "source_sha256"):
+              for rel, exp in (scene.get(section) or {}).items():
+                  p = Path("manipulation/piper_l") / rel
+                  if not p.is_file():
+                      p = Path(rel)
+                  assert p.is_file(), f"MISSING_LOCKED_FILE: {rel}"
+                  got = hashlib.sha256(p.read_bytes()).hexdigest()
+                  assert got == exp, f"HASH_MISMATCH: {rel} expected={exp} got={got}"
+                  checked += 1
+          assert checked == 18, f"Expected 18 hash locks, got {checked}"
+          print(f"ALL_HASH_LOCKS_OK: {checked}")
+          '
+
+      - name: Run offline unit tests & 4-object lifecycle e2e simulation
+        env:
+          PYTHONPATH: integration:manipulation/piper_l:.
+        run: |
+          /usr/bin/python3 -m pytest -q \
+            integration/tests/test_depth_foreground_and_close_verify.py \
+            integration/tests/test_multi_client_setup_and_routing.py \
+            integration/tests/test_full_4obj_lifecycle_e2e.py \
+            integration/tests/test_patrol_controller.py \
+            integration/tests/test_basket_return_controller.py \
+            integration/tests/test_rl_gate3_actions_and_mission.py \
+            integration/tests/test_patrol_waypoint_and_basket_filter.py \
+            integration/tests/test_routing_lease.py \
+            integration/tests/test_go2piper_cli.py \
+            integration/open_trash/tests/test_open_trash_mission.py \
+            integration/open_trash/tests/test_spatial_trash_memory.py \
+            manipulation/piper_l/tests/test_go2_runtime.py
