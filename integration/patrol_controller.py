@@ -461,7 +461,10 @@ class PatrolController:
                     matched = _sample_window(max(0.75, float(self.cfg.verify_duration_s) * 0.8))
 
         if len(matched) >= int(self.cfg.verify_min_hits):
-            best_item = max(matched, key=lambda x: float(x["confidence"]))
+            # 若静止复核窗口内同时出现了语义标签与深度未知物体，优先选用语义标签，避免高置信度深度框盖掉真实类别
+            semantic_hits = [x for x in matched if str(x.get("class_name", "")).strip().lower() != "unknown object"]
+            pool = semantic_hits if semantic_hits else matched
+            best_item = max(pool, key=lambda x: float(x["confidence"]))
             med_bx = sorted(float(x["body_x"]) for x in matched)[len(matched) // 2]
             med_by = sorted(float(x["body_y"]) for x in matched)[len(matched) // 2]
             confirmed = dict(best_item)

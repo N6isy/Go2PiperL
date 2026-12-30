@@ -419,6 +419,80 @@ def transform_body_point_after_motion(
     return float(nx), float(ny)
 
 
+def compute_updated_bearing_after_motion(
+    hint_bx: float | None,
+    hint_by: float | None,
+) -> float | None:
+    """根据运动后同步的新锚点坐标重新计算目标预测偏角（bearing>0 目标在右侧，bearing<0 目标在左侧）。
+
+    彻底替代转向前的过时 last_bearing，避免已转正对准后偶发 1 帧丢检仍按旧偏角猛甩 +18°/+36° 把正前方物体甩出画幅。
+    """
+    if hint_bx is None or hint_by is None:
+        return None
+    if not (math.isfinite(float(hint_bx)) and math.isfinite(float(hint_by))):
+        return None
+    return float(math.degrees(math.atan2(-float(hint_by), max(float(hint_bx), 0.15))))
+
+
+def select_close_range_verified_label(
+    semantic_samples: list[tuple[str, float]],
+    *,
+    initial_label: str = "",
+    semantic_classes: set[str] | None = None,
+) -> tuple[str, str, str]:
+    """在 0.55~0.80m 清晰锚点带对静止多帧语义检出做近距细看定类决策（纯函数）。
+
+    返回 (decision, verified_label, reason)：
+      - 'CONFIRMED'       : 近距明确检出正样本语义（如将远距误判的 yellow cube 纠偏为 banana，或将 unknown object 定性为 bowl）；
+      - 'KEEP_INITIAL'    : 原目标本就是正样本语义，近距偶发未出语义但 3D 位置仍在正中 -> 保守沿用原类别不误杀；
+      - 'REJECT_NON_TRASH': 原目标是纯深度发现的 unknown object，走近至 0.60m 静止细看仍无任何正样本语义 -> 判为非目标杂物拒抓。
+    """
+    init_lbl = str(initial_label or "").strip()
+    is_unknown_init = (not init_lbl) or (init_lbl.lower() in ("unknown object", "unknown_object", "open_target"))
+    allowed = {str(c).strip() for c in (semantic_classes or set()) if str(c).strip() and str(c).strip().lower() not in ("unknown object", "unknown_object")}
+
+    votes: dict[str, list[float]] = {}
+    for lbl, conf in semantic_samples:
+        cl = str(lbl or "").strip()
+        if not cl or cl.lower() in ("unknown object", "unknown_object", "open_target"):
+            continue
+        if allowed and cl not in allowed:
+            continue
+        votes.setdefault(cl, []).append(float(conf))
+
+    if votes:
+        # 综合命中帧数与置信度加权选出最可信类别（多帧一致优先，票数相同比最高置信度）
+        best_lbl = max(
+            votes.keys(),
+            key=lambda k: (len(votes[k]), sum(votes[k]), max(votes[k])),
+        )
+        confs = votes[best_lbl]
+        max_c = max(confs)
+        if init_lbl and best_lbl != init_lbl and not is_unknown_init:
+            return (
+                "CONFIRMED",
+                best_lbl,
+                f"近距纠偏成功: {init_lbl} -> {best_lbl} (命中{len(confs)}帧, 最高置信度={max_c*100:.0f}%)",
+            )
+        return (
+            "CONFIRMED",
+            best_lbl,
+            f"近距细看确认: {best_lbl} (命中{len(confs)}帧, 最高置信度={max_c*100:.0f}%)",
+        )
+
+    if is_unknown_init:
+        return (
+            "REJECT_NON_TRASH",
+            "",
+            "深度发现的未知物体走近至 0.60m 静止细看仍无任何正样本垃圾语义，判为非目标杂物拒绝抓取",
+        )
+    return (
+        "KEEP_INITIAL",
+        init_lbl,
+        f"近距偶发未刷新语义，锚点仍在正中，保守沿用已确认类别 {init_lbl}",
+    )
+
+
 def sync_approach_lock_file(
     lock_file: Path | None,
     *,
@@ -1448,6 +1522,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--classes", default="plastic bottle")
     p.add_argument("--target-class", default="open_target")
     p.add_argument("--fallback-class", default="", help="当锁过滤未命中 target-class 时的安全回退类别名（仍受 map 黄篮/边界门禁约束）")
+    p.add_argument("--initial-label", default="", help="巡检初始发现类别（含 unknown object，用于 0.60m 近距细看定类与纠偏）")
+    p.add_argument("--semantic-classes", default="", help="允许的正样本语义词表 CSV（用于 0.60m 近距细看门禁）")
     p.add_argument("--detector-state-file", type=Path, default=None)
     p.add_argument("--lock-file", type=Path, default=None, help="approach_lock.json 路径，用于在每次转向/前进后同步更新锚点")
     p.add_argument("--result-file", type=Path, default=None)
@@ -1585,6 +1661,12 @@ def main() -> int:
             cfg = ObjectApproachConfig(final_body_x_m=float(args.final_body_x), lock_rebound_comp_m=0.0)
             allowed = {str(args.target_class).strip()}
             fb_classes = {c.strip() for c in str(args.fallback_class).split(",") if c.strip()}
+            initial_label = str(args.initial_label or args.fallback_class or "").strip()
+            semantic_classes = {
+                c.strip()
+                for c in str(args.semantic_classes or "").split(",")
+                if c.strip() and c.strip().lower() not in ("unknown object", "unknown_object")
+            }
             started = time.monotonic()
             last_bearing: float | None = None
             hint_bx: float | None = float(args.hint_body_x) if args.hint_body_x is not None else None
@@ -1592,6 +1674,51 @@ def main() -> int:
             miss_streak = 0
             near_backed = False
             blocked_streak = 0
+            center_recheck_used = False
+
+            def _sample_close_range_semantic(anchor_x: float, anchor_y: float, duration_s: float = 1.15) -> list[tuple[str, float]]:
+                """在 0.55~0.80m 清晰正视锚点原地静止细看 1.15s，采集该 3D 位置附近的所有正样本语义检出。"""
+                out_samples: list[tuple[str, float]] = []
+                st0 = read_detector_state(args.detector_state_file, max_age_s=2.0)
+                if st0 and (time.time() - float(st0.get("wall_s", 0.0))) <= 0.40:
+                    last_seq_loc = max(0, int(st0.get("seq", 0)) - 1)
+                else:
+                    last_seq_loc = int(st0.get("seq", 0)) if st0 else 0
+                end_t = time.monotonic() + float(duration_s)
+                frames_seen = 0
+                while time.monotonic() < end_t and node.is_ok():
+                    node.spin_once(0.03)
+                    st_c = read_detector_state(args.detector_state_file, max_age_s=2.0)
+                    if st_c is None:
+                        continue
+                    seq_c = int(st_c.get("seq", 0))
+                    if seq_c <= last_seq_loc:
+                        continue
+                    last_seq_loc = seq_c
+                    frames_seen += 1
+                    best_d_loc = 0.30
+                    best_pair: tuple[str, float] | None = None
+                    for od in (st_c.get("open_detections") or []):
+                        olbl = str(od.get("label") or "").strip()
+                        if not olbl or olbl.lower() in ("unknown object", "unknown_object"):
+                            continue
+                        if semantic_classes and olbl not in semantic_classes:
+                            continue
+                        xyz = od.get("body_xyz")
+                        if not isinstance(xyz, (list, tuple)) or len(xyz) < 2:
+                            continue
+                        d_loc = math.hypot(float(xyz[0]) - float(anchor_x), float(xyz[1]) - float(anchor_y))
+                        if d_loc <= best_d_loc:
+                            best_d_loc = d_loc
+                            best_pair = (olbl, float(od.get("confidence", 0.5)))
+                    if best_pair is not None:
+                        out_samples.append(best_pair)
+                        if len(out_samples) >= 3:
+                            break
+                    elif frames_seen >= 4 and not out_samples:
+                        # 连续 4 帧新鲜静止帧全无语义，继续等满窗口避免低帧率漏判
+                        pass
+                return out_samples
 
             def _approach_fwd_guard() -> str:
                 return should_abort_object_approach_motion(
@@ -1621,11 +1748,30 @@ def main() -> int:
                     duration_s=1.4,
                     min_frames=2,
                 )
+                # 防正前方偶发单帧抖动触发大甩头：刚对正目标 (|预测偏角|<=10°) 且首次未检出时，先原地静帧重核 1 次再决定是否扇扫
+                if meas is None and miss_streak == 0 and not center_recheck_used:
+                    pred_brg = compute_updated_bearing_after_motion(hint_bx, hint_by)
+                    if pred_brg is not None and abs(pred_brg) <= 10.0:
+                        center_recheck_used = True
+                        print(
+                            f"[RL 靠近-正中原地复核] 预测目标就在正前方 (偏角={pred_brg:+.1f}°)，"
+                            "先原地补采 0.9s 避免盲目甩头丢目标...",
+                            flush=True,
+                        )
+                        meas = node.sample_static_object(
+                            args.detector_state_file,
+                            allowed,
+                            fallback_classes=fb_classes,
+                            site_cfg=site_cfg,
+                            duration_s=0.9,
+                            min_frames=1,
+                        )
                 if meas is not None:
                     last_bearing = meas.bearing_deg
                     hint_bx = meas.body_x_m
                     hint_by = meas.body_y_m
                     miss_streak = 0
+                    center_recheck_used = False
                 action = plan_next_object_action(
                     meas,
                     cfg,
@@ -1653,6 +1799,29 @@ def main() -> int:
                 )
                 if action.kind == "DONE":
                     assert meas is not None
+                    # 0.55~0.80m 清晰正视锚点执行近距细看定类与纠偏（把远距错判或深度未知物精准定性；非垃圾杂物直接拒抓）
+                    sem_samples = _sample_close_range_semantic(meas.body_x_m, meas.body_y_m, duration_s=1.15)
+                    dec_cls, verified_lbl, why_cls = select_close_range_verified_label(
+                        sem_samples,
+                        initial_label=initial_label,
+                        semantic_classes=semantic_classes,
+                    )
+                    print(f"[近距细看定类] {why_cls}", flush=True)
+                    if dec_cls == "REJECT_NON_TRASH":
+                        if args.result_file:
+                            atomic_write_json(
+                                args.result_file,
+                                {
+                                    "ok": False,
+                                    "mode": "approach",
+                                    "rejected_non_trash": True,
+                                    "reason": why_cls,
+                                    "anchor_body_x_m": meas.body_x_m,
+                                    "anchor_body_y_m": meas.body_y_m,
+                                },
+                            )
+                        return 6
+
                     final_adv = compute_object_final_advance_m(meas.body_x_m, cfg)
                     if final_adv > 0.005:
                         print(f"[RL 靠近-终段微进] +{final_adv:.3f}m", flush=True)
@@ -1669,6 +1838,9 @@ def main() -> int:
                                 "anchor_body_x_m": meas.body_x_m,
                                 "anchor_body_y_m": meas.body_y_m,
                                 "final_advance_m": final_adv,
+                                "initial_label": initial_label,
+                                "verified_label": verified_lbl,
+                                "close_verify_decision": dec_cls,
                             },
                         )
                     return 0
@@ -1681,6 +1853,9 @@ def main() -> int:
                         new_xy = sync_approach_lock_file(args.lock_file, delta_yaw_deg=actual_yaw)
                         if hint_bx is not None and hint_by is not None:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_yaw_deg=actual_yaw)
+                            last_bearing = compute_updated_bearing_after_motion(hint_bx, hint_by)
+                        elif last_bearing is not None:
+                            last_bearing = float(last_bearing) + float(actual_yaw)
                         if new_xy is not None:
                             print(f"[RL 靠近-锚点同步] 转向 {actual_yaw:+.1f}° -> 新锚点(前={new_xy[0]:.2f}m, 左={new_xy[1]:+.2f}m)", flush=True)
                 elif action.kind == "FORWARD":
@@ -1691,6 +1866,7 @@ def main() -> int:
                         sync_approach_lock_file(args.lock_file, delta_forward_m=actual_fwd)
                         if hint_bx is not None and hint_by is not None:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=actual_fwd)
+                            last_bearing = compute_updated_bearing_after_motion(hint_bx, hint_by)
                         dec, blocked_streak, why_b = evaluate_approach_blocked_progress(
                             "FORWARD", actual_fwd, "[early_stop=" in str(msg), meas, blocked_streak
                         )
@@ -1706,12 +1882,31 @@ def main() -> int:
                         sync_approach_lock_file(args.lock_file, delta_forward_m=-actual_rev)
                         if hint_bx is not None and hint_by is not None:
                             hint_bx, hint_by = transform_body_point_after_motion(hint_bx, hint_by, delta_forward_m=-actual_rev)
+                            last_bearing = compute_updated_bearing_after_motion(hint_bx, hint_by)
                         dec, blocked_streak, why_b = evaluate_approach_blocked_progress(
                             "REVERSE", actual_rev, "[early_stop=" in str(msg), meas, blocked_streak
                         )
                         if dec == "ACCEPT_AS_DONE":
                             print(f"[RL 靠近-原地就位] {why_b}", flush=True)
                             if args.result_file and meas is not None:
+                                sem_samples = _sample_close_range_semantic(meas.body_x_m, meas.body_y_m, duration_s=0.9)
+                                dec_cls, verified_lbl, why_cls = select_close_range_verified_label(
+                                    sem_samples,
+                                    initial_label=initial_label,
+                                    semantic_classes=semantic_classes,
+                                )
+                                print(f"[近距细看定类] {why_cls}", flush=True)
+                                if dec_cls == "REJECT_NON_TRASH":
+                                    atomic_write_json(
+                                        args.result_file,
+                                        {
+                                            "ok": False,
+                                            "mode": "approach",
+                                            "rejected_non_trash": True,
+                                            "reason": why_cls,
+                                        },
+                                    )
+                                    return 6
                                 atomic_write_json(
                                     args.result_file,
                                     {
@@ -1720,6 +1915,9 @@ def main() -> int:
                                         "anchor_body_x_m": meas.body_x_m,
                                         "anchor_body_y_m": meas.body_y_m,
                                         "final_advance_m": 0.0,
+                                        "initial_label": initial_label,
+                                        "verified_label": verified_lbl,
+                                        "close_verify_decision": dec_cls,
                                     },
                                 )
                             return 0

@@ -101,6 +101,8 @@ TRASH_CN_NAMES: dict[str, str] = {
     "crumpled_paper_ball": "废纸团",
     "zucchini": "西葫芦",
     "banana": "香蕉",
+    "unknown object": "未知物体(深度)",
+    "unknown_object": "未知物体(深度)",
 }
 
 STOP_REASON_CN: dict[str, str] = {
@@ -485,6 +487,7 @@ class OpenTrashMissionController:
                     "active": True,
                     "target_label": entry.label,
                     "fallback_label": entry.label,
+                    "match_any_class": True,
                     "anchor_body_xyz": [round(float(v), 4) for v in anchor_body_xyz],
                     "lock_radius_m": lock_radius_m,
                     "allow_reacquire": True,
@@ -499,6 +502,13 @@ class OpenTrashMissionController:
                 self._clear_approach_lock()
 
             if not approach_ok:
+                self.memory.record_attempt_failure(entry.id, force_skip=self.direct_patrol_only)
+                continue
+
+            # 近距细看定类可能已将远距误判（如 yellow cube -> banana）或深度未知物更新为准确类别，刷新展示名
+            t_disp = f"{entry.id} · {trash_cn(entry.label)}"
+            if str(entry.label).strip().lower() in ("unknown object", "unknown_object"):
+                print(f"[防御拦截] {entry.id} 近距仍未获得有效语义类别，拒绝盲抓并跳过。", flush=True)
                 self.memory.record_attempt_failure(entry.id, force_skip=self.direct_patrol_only)
                 continue
 
@@ -1186,8 +1196,7 @@ class LiveGo2RobotAdapter:
         best_xyz: tuple[float, float, float] | None = None
         best_score = float("inf")
         for d in (st.get("open_detections") or []):
-            if str(d.get("label") or "").strip() != entry.label:
-                continue
+            dlbl = str(d.get("label") or "").strip()
             xyz = d.get("body_xyz")
             if not isinstance(xyz, (list, tuple)) or len(xyz) < 3:
                 continue
@@ -1195,7 +1204,12 @@ class LiveGo2RobotAdapter:
             r_cur = math.hypot(bx, by)
             if abs(r_cur - r_ref) > max(0.50, 0.45 * r_ref):
                 continue
-            score = abs(r_cur - r_ref) + 0.4 * math.hypot(bx - anchor_body_xyz[0], by - anchor_body_xyz[1])
+            euclid = math.hypot(bx - anchor_body_xyz[0], by - anchor_body_xyz[1])
+            if euclid > max(0.55, 0.45 * r_ref):
+                continue
+            # 3D 位置优先刷新，同类或语义标签仅给轻微加分，不因刹停瞬间标签微跳而拒绝刷新
+            bonus = -0.05 if dlbl == entry.label else (-0.02 if dlbl.lower() != "unknown object" else 0.0)
+            score = abs(r_cur - r_ref) + 0.4 * euclid + bonus
             if score < best_score:
                 best_score = score
                 best_xyz = (bx, by, bz)
@@ -1496,7 +1510,11 @@ class LiveGo2RobotAdapter:
         res_file = self.run_dir / f"step_{self._step_idx:02d}_patrol.json"
         excl_file = self.run_dir / "patrol_exclude.json"
         atomic_write_json(excl_file, {"excluded_map_xy": self._excluded_map_points(memory)})
-        classes_csv = ",".join(self.prompts_list)
+        patrol_classes = list(self.prompts_list)
+        if os.environ.get("GO2_DEPTH_FOREGROUND_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off"):
+            if "unknown object" not in patrol_classes:
+                patrol_classes.append("unknown object")
+        classes_csv = ",".join(patrol_classes)
         boundary_flag = f'--boundary-file "{self.boundary_file}" ' if self.boundary_file.is_file() else ""
         last_xy_flag = (
             f'--last-found-xy "{self._last_found_xy[0]:.4f},{self._last_found_xy[1]:.4f}" '
@@ -1689,10 +1707,17 @@ class LiveGo2RobotAdapter:
         try:
             _app_script = INTEGRATION_DIR / ("rl_chassis_actions.py" if self.motion_backend == "rl" else "go2_look_move_object.py")
             lock_arg = f'--lock-file "{lock_file}" ' if self.motion_backend == "rl" else ""
+            sem_csv = ",".join(self.prompts_list)
+            extra_verify_args = (
+                f'--initial-label "{entry.label}" --semantic-classes "{sem_csv}" '
+                if self.motion_backend == "rl"
+                else ""
+            )
             res = self._run_ros_bash(
                 f'/usr/bin/python3 "{_app_script}" '
                 f'--mode approach --target-class open_target '
                 f'--fallback-class "{entry.label}" '
+                f'{extra_verify_args}'
                 f'--detector-state-file "{self.detector_state_file}" '
                 f'{lock_arg}'
                 f'--result-file "{res_file}" '
@@ -1703,6 +1728,22 @@ class LiveGo2RobotAdapter:
                 timeout=80.0,
                 check=False,
             )
+            if res.returncode == 0 and res_file.is_file():
+                try:
+                    rdoc = json.loads(res_file.read_text(encoding="utf-8"))
+                    v_lbl = str(rdoc.get("verified_label") or "").strip()
+                    if v_lbl and v_lbl.lower() not in ("unknown object", "unknown_object") and v_lbl != entry.label:
+                        old_lbl = entry.label
+                        entry.label = v_lbl
+                        if self.memory is not None:
+                            self.memory.save()
+                        print(
+                            f"[近距定类纠偏] {entry.id}: {trash_cn(old_lbl)}({old_lbl}) -> "
+                            f"{trash_cn(v_lbl)}({v_lbl})，已同步传给腕部抓取！",
+                            flush=True,
+                        )
+                except Exception:
+                    pass
             if res.returncode != 0:
                 log_file = self.run_dir / f"step_{self._step_idx:02d}_approach_{entry.id}.log"
                 try:
@@ -1713,8 +1754,9 @@ class LiveGo2RobotAdapter:
                 except Exception:
                     pass
                 tail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()[-8:]
+                tag = "[近距细看排除]" if res.returncode == 6 else "[靠近失败]"
                 print(
-                    f"[靠近失败] {entry.id}({trash_cn(entry.label)}) rc={res.returncode} "
+                    f"{tag} {entry.id}({trash_cn(entry.label)}) rc={res.returncode} "
                     f"日志={log_file.name}: {' | '.join(tail)}",
                     flush=True,
                 )

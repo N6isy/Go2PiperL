@@ -42,6 +42,12 @@ for _p in (REPO_ROOT, NAVIGATION_DIR, INTEGRATION_DIR):
 from integration.camera_mount import CameraMount  # noqa: E402
 from integration.dashboard_telemetry import DashboardPublisher  # noqa: E402
 from integration.network_rgbd_source import TcpRgbdSource  # noqa: E402
+from vision.depth_foreground_detector import (  # noqa: E402
+    UNKNOWN_OBJECT_LABEL,
+    DepthForegroundConfig,
+    detect_depth_foreground_objects,
+    merge_semantic_and_depth_detections,
+)
 from vision.open_vocab_yoloe_server import (  # noqa: E402
     DEFAULT_PROMPTS_YAML,
     decode_mask_packbits_zlib_b64,
@@ -164,6 +170,8 @@ class ApproachLockFilter:
         target_label = str(lock_doc.get("target_label", "")).strip()
         fallback_label = str(lock_doc.get("fallback_label", "")).strip()
         allowed_labels = {lbl for lbl in (target_label, fallback_label) if lbl}
+        # 默认启用 3D 空间位置锁（解耦类别名），彻底根治远距错判/靠近中途类别横跳导致目标变 NONE
+        match_any_class = bool(lock_doc.get("match_any_class", True))
         anchor_xyz = lock_doc.get("anchor_body_xyz") or [0.0, 0.0, 0.0]
         anchor_xy = (float(anchor_xyz[0]), float(anchor_xyz[1]))
         radius_m = float(lock_doc.get("lock_radius_m", 0.25))
@@ -174,6 +182,7 @@ class ApproachLockFilter:
         sig = (
             target_label,
             fallback_label,
+            match_any_class,
             round(anchor_xy[0], 3),
             round(anchor_xy[1], 3),
             round(radius_m, 3),
@@ -194,28 +203,48 @@ class ApproachLockFilter:
             ref_xy = anchor_xy
             self._tracked_xy = anchor_xy
 
+        def _label_ok(det: dict[str, Any]) -> bool:
+            if match_any_class:
+                return True
+            if not allowed_labels:
+                return True
+            return str(det.get("label", "")) in allowed_labels
+
+        def _rank_score(det: dict[str, Any], dist_m: float) -> float:
+            # 距离优先；同等距离下语义 YOLOE 优先于深度几何，原标签仅小幅加分，绝不排斥换类的同一物体
+            lbl = str(det.get("label", ""))
+            is_depth_only = (lbl == UNKNOWN_OBJECT_LABEL) or (str(det.get("source", "")) == "depth_geom")
+            bonus = 0.0
+            if not is_depth_only:
+                bonus -= 0.04
+            if lbl in allowed_labels and lbl != UNKNOWN_OBJECT_LABEL:
+                bonus -= 0.03
+            return float(dist_m) + bonus
+
         best_det: dict[str, Any] | None = None
-        best_dist = radius_m
+        best_rank = float("inf")
         for d in open_dets:
-            if allowed_labels and str(d["label"]) not in allowed_labels:
+            if not _label_ok(d):
                 continue
             bx, by = float(d["body_x"]), float(d["body_y"])
             dist = math.hypot(bx - ref_xy[0], by - ref_xy[1])
-            if dist <= best_dist:
-                best_dist = dist
-                best_det = d
+            if dist <= radius_m:
+                rk = _rank_score(d, dist)
+                if rk < best_rank:
+                    best_rank = rk
+                    best_det = d
 
         # 扇扫转头/巡检刹停惯性偏移重捕获：
         # 当首帧即因刹停位移偏出锚点圈 (_hit_count == 0) 或连续丢帧超过 reacquire_timeout_s（底盘原地扇扫导致静止物体
-        # 在机体坐标系沿圆弧旋转出 radius_m），按极径环守恒 |r - r_anchor| <= max(0.45, 0.45*r_anchor) 重新吸附同类别目标。
-        if best_det is None and allow_reacquire and allowed_labels and (
+        # 在机体坐标系沿圆弧旋转出 radius_m），按极径环守恒 |r - r_anchor| <= max(0.45, 0.45*r_anchor) 重新吸附目标。
+        if best_det is None and allow_reacquire and (match_any_class or allowed_labels) and (
             self._hit_count == 0 or lost_age_s >= reacquire_timeout_s
         ):
             r_anchor = math.hypot(anchor_xy[0], anchor_xy[1])
             max_radial_diff = max(0.45, 0.45 * r_anchor)
             best_score = float("inf")
             for d in open_dets:
-                if str(d["label"]) not in allowed_labels:
+                if not _label_ok(d):
                     continue
                 bx, by = float(d["body_x"]), float(d["body_y"])
                 r_cur = math.hypot(bx, by)
@@ -223,7 +252,7 @@ class ApproachLockFilter:
                 if radial_diff > max_radial_diff:
                     continue
                 euclid = math.hypot(bx - anchor_xy[0], by - anchor_xy[1])
-                score = radial_diff + 0.35 * euclid
+                score = _rank_score(d, radial_diff + 0.35 * euclid)
                 if score < best_score:
                     best_score = score
                     best_det = d
@@ -257,6 +286,8 @@ class ApproachLockFilter:
             "mask_pixels": int(det.get("mask_pixels", 0)),
             "bbox_xyxy": [int(v) for v in det["bbox_xyxy"]],
             "source_label": str(det["label"]),
+            "source": str(det.get("source", "yoloe")),
+            "depth_verified": bool(det.get("depth_verified", False)),
             "track_id": str(det.get("track_id", "")),
         }
 
@@ -441,10 +472,10 @@ def _call_yoloe_front_http(
     imgsz: int,
     conf: float,
     timeout_s: float = 2.0,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     ok_enc, jpg = cv2.imencode(".jpg", color_bgr, [cv2.IMWRITE_JPEG_QUALITY, 88])
     if not ok_enc:
-        return []
+        return [], []
     body = json.dumps(
         {
             "image_jpeg_b64": base64.b64encode(jpg.tobytes()).decode("ascii"),
@@ -464,8 +495,8 @@ def _call_yoloe_front_http(
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data.get("ok"):
-        return []
-    return list(data.get("detections") or [])
+        return [], []
+    return list(data.get("detections") or []), list(data.get("negative_boxes") or [])
 
 
 def _load_depth_filter_config() -> dict[str, Any]:
@@ -541,6 +572,13 @@ def main() -> int:
     tracker = OpenTrackAssigner()
     lock_filter = ApproachLockFilter()
     dashboard = DashboardPublisher()
+    depth_fg_enabled = os.environ.get("GO2_DEPTH_FOREGROUND_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off")
+    depth_fg_cfg = DepthForegroundConfig(
+        enabled=depth_fg_enabled,
+        min_depth_m=max(0.32, float(phys_cfg.get("min_depth_m", 0.35))),
+        max_height_m=min(0.24, float(phys_cfg.get("max_height_above_ground_m", 0.23))),
+        max_span_m=min(0.36, float(phys_cfg.get("max_horizontal_span_m", 0.34))),
+    )
 
     camera = TcpRgbdSource(
         host=args.rgbd_host,
@@ -585,12 +623,14 @@ def main() -> int:
                 continue
 
             inf_t0 = time.perf_counter()
+            neg_boxes: list[dict[str, Any]] = []
             try:
                 if local_engine is not None:
                     res = local_engine.infer_front(frame.color_bgr, imgsz=front_imgsz, conf=front_conf)
                     raw_items = list(res.get("detections") or [])
+                    neg_boxes = list(res.get("negative_boxes") or [])
                 else:
-                    raw_items = _call_yoloe_front_http(
+                    raw_items, neg_boxes = _call_yoloe_front_http(
                         args.vision_url,
                         frame.color_bgr,
                         imgsz=front_imgsz,
@@ -599,6 +639,7 @@ def main() -> int:
             except (OSError, urllib.error.URLError, ValueError, TimeoutError) as err:
                 print(f"[FRONT-YOLOE WARN] 视觉服务请求失败: {err}", file=sys.stderr, flush=True)
                 raw_items = []
+                neg_boxes = []
             inf_s = time.perf_counter() - inf_t0
 
             imu_pitch_deg = read_live_imu_pitch_deg()
@@ -611,8 +652,16 @@ def main() -> int:
                 eff_mount,
                 phys_cfg,
             )
+            depth_proposals, depth_diag = detect_depth_foreground_objects(
+                frame.aligned_depth_m,
+                frame.intrinsics,
+                eff_mount,
+                cfg=depth_fg_cfg,
+                negative_boxes=neg_boxes,
+            )
+            fused_dets = merge_semantic_and_depth_detections(phys_dets, depth_proposals)
             now_m = time.monotonic()
-            if (raw_items or dropped_dets) and (now_m - last_diag_log) >= 2.0:
+            if (raw_items or dropped_dets or depth_proposals) and (now_m - last_diag_log) >= 2.0:
                 last_diag_log = now_m
                 drop_brief = ", ".join(f"{x['label']}:{x['reason']}" for x in dropped_dets[:4])
                 pitch_note = (
@@ -620,12 +669,13 @@ def main() -> int:
                     if imu_pitch_deg is not None
                     else ""
                 )
+                plane_note = f" 深度前景={len(depth_proposals)}(地平面={'OK' if depth_diag.get('plane_fitted') else '回退'})"
                 print(
-                    f"[前视视觉] 原始检出={len(raw_items)} 通过3D过滤={len(phys_dets)} "
-                    f"过滤={len(dropped_dets)}{pitch_note}" + (f" ({drop_brief})" if drop_brief else ""),
+                    f"[前视视觉] 语义原始={len(raw_items)} 通过3D={len(phys_dets)} "
+                    f"过滤={len(dropped_dets)}{plane_note}{pitch_note}" + (f" ({drop_brief})" if drop_brief else ""),
                     flush=True,
                 )
-            open_dets = tracker.update(phys_dets, capture_ts_mono)
+            open_dets = tracker.update(fused_dets, capture_ts_mono)
             lock_doc = lock_filter.read_lock_file(args.lock_file)
             compat_targets = lock_filter.filter_targets(open_dets, lock_doc, capture_ts_mono)
 
@@ -638,6 +688,8 @@ def main() -> int:
                 "frame_ts_ms": float(getattr(frame, "timestamp_ms", 0.0)),
                 "camera_ok": True,
                 "approach_lock_active": bool(lock_doc is not None),
+                "depth_plane_fitted": bool(depth_diag.get("plane_fitted", False)),
+                "depth_proposals_count": len(depth_proposals),
                 "targets": compat_targets,
                 "open_detections": [
                     {
@@ -648,6 +700,8 @@ def main() -> int:
                         "bbox_xyxy": d["bbox_xyxy"],
                         "est_height_m": d["est_height_m"],
                         "est_span_m": d["est_span_m"],
+                        "source": str(d.get("source", "yoloe")),
+                        "depth_verified": bool(d.get("depth_verified", False)),
                     }
                     for d in open_dets
                 ],

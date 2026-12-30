@@ -321,6 +321,8 @@ PATROL_TRASH_CN: dict[str, str] = {
     "crumpled_paper_ball": "废纸团",
     "zucchini": "西葫芦",
     "banana": "香蕉",
+    "unknown object": "未知物体(深度)",
+    "unknown_object": "未知物体(深度)",
 }
 
 

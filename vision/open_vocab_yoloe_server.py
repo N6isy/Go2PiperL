@@ -415,12 +415,22 @@ class OpenVocabYoloeEngine:
         )
         kept = [d for d in kept if float(d["confidence"]) >= use_conf]
         kept.sort(key=lambda d: float(d["confidence"]), reverse=True)
+        neg_boxes = [
+            {
+                "label": str(d["label"]),
+                "confidence": round(float(d["confidence"]), 4),
+                "bbox_xyxy": [int(v) for v in d["bbox_xyxy"]],
+            }
+            for d in raw
+            if str(d.get("label", "")) in neg_set and float(d.get("confidence", 0.0)) >= self.neg_min_conf
+        ]
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "ok": True,
             "latency_ms": latency_ms,
             "suppressed_count": len(suppressed),
             "detections": self._serialize_detections(kept, include_polygon=include_polygon, include_rle=include_rle),
+            "negative_boxes": neg_boxes,
         }
 
     def _unrotate_detections_to_orig(

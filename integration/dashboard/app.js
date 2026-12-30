@@ -94,7 +94,8 @@ function renderThermal(t){
 const OPEN_TRASH_LABELS={
   'crumpled paper ball':'废纸团','crumpled_paper_ball':'废纸团','paper ball':'废纸团',
   'yellow cube':'黄色立方体','yellow_cube':'黄色立方体','cube':'黄色立方体',
-  'bowl':'碗','zucchini':'西葫芦','banana':'香蕉','open_target':'当前锁定目标'
+  'bowl':'碗','zucchini':'西葫芦','banana':'香蕉','open_target':'当前锁定目标',
+  'unknown object':'未知物体(深度)','unknown_object':'未知物体(深度)'
 };
 const RL_FSM_CN={
   'PASSIVE':'趴卧待命','STAND_UP':'正在缓起','RL_ACTIVE':'行走控制中',
