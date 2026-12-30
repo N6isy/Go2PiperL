@@ -59,7 +59,8 @@ def test_extract_object_measurements_handles_targets_and_open_detections():
         ],
     }
     res2 = rca.extract_object_measurements(st_open, {"plastic bottle"})
-    assert len(res2) == 1 and res2[0].class_name == "plastic bottle" and res2[0].bearing_deg > 0.0
+    # 右手系 body_y=+0.10（目标在左侧）对应 bearing_deg < 0（左转 +yaw）
+    assert len(res2) == 1 and res2[0].class_name == "plastic bottle" and res2[0].bearing_deg < 0.0
     assert rca.extract_object_measurements(st_open, {"paper cup"}) == []
 
 

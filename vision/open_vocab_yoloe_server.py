@@ -623,6 +623,7 @@ class OpenVocabYoloeEngine:
             "positive_prompts": list(self.positive_prompts),
             "negative_prompts": list(self.negative_prompts),
             "supports_containment_suppress": True,
+            "supports_negative_boxes": True,
             "wrist_closeup_synonym_fallback": True,
             "gpu_memory_allocated_mb": gpu_alloc_mb,
             "gpu_memory_reserved_mb": gpu_res_mb,

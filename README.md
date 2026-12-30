@@ -20,22 +20,22 @@
 3. **异常自动收臂**：`run_grasp6dof_cycle.py` 与 `piper_basket_drop.py` 任意阶段异常自动收回贴背位；回收失败时触发 `ARM_NOT_STOWED_SAFE_STOP` 拒绝起立。
 4. **标定哈希锁**：`manipulation/piper_l/config/go2_stationary_scene.json` 中 7 个 `preserved_sha256` 与 11 个 `source_sha256` 文件受只读校验保护。
 
-## 首次接入与多机协作
+## 环境初始化
 
-### 1. 板端全屋 Wi-Fi 多机路由（每台狗只需配置一次）
-为了让连接同一实验室 Wi-Fi 的任意开发机（无论 DHCP 分配何种 IP）都能直接 SSH 与双向通信板端（`192.168.123.117`），同时 100% 保护板端 `eth0` 与 Go2 本体主控（`192.168.123.161`）的内网链路，请在板端在线时执行一次：
+### 1. 板端无线路由配置
+为使同一局域网 Wi-Fi 下的开发机均可直接通过 SSH 与无线端口访问板端（`192.168.123.117`），同时保障板端 `eth0` 与 Go2 本体主控（`192.168.123.161`）内网通信不受影响，在板端在线时执行：
 ```bash
-./go2piper.sh board-net-setup --plan     # 只读预览策略路由与分流规则
-./go2piper.sh board-net-setup --apply    # 部署开机自启服务并立即生效（支持 --rollback 回滚）
+./go2piper.sh board-net-setup --plan     # 预览策略路由与分流规则
+./go2piper.sh board-net-setup --apply    # 部署并启用开机自启（支持 --rollback 回滚）
 ```
 
-### 2. 新开发机一键接入（每位同学首次克隆仓库执行一次）
+### 2. 开发机初始化
 ```bash
 git clone https://github.com/N6isy/Go2PiperL.git
 cd Go2PiperL
-./go2piper.sh setup                      # 自动探测本机Wi-Fi IP/网卡/ROS2/Python生成 .env.local，并配置SSH免密与指纹
+./go2piper.sh setup                      # 自动探测本机网络、ROS 2 与 Python 路径生成 .env.local，并配置 SSH 指纹与免密登录
 ```
-> 本机个性化配置保存在仓库根目录 `.env.local`（已被 `.gitignore` 忽略，模板见 `.env.example`）；留空 `GO2_DEV_IP` / `GO2_WIFI_IFACE` 时，每次启动都会通过内核路由自动识别本机动态 Wi-Fi IP，无需绑定路由器固定 IP。
+> 本机配置保存在 `.env.local`（已被 `.gitignore` 忽略，模板见 `.env.example`）；留空 `GO2_DEV_IP` 与 `GO2_WIFI_IFACE` 时，脚本会在运行时自动从系统路由获取本机无线 IP，无需绑定固定 IP。
 
 ## 运行步骤
 

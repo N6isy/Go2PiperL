@@ -106,10 +106,10 @@ Go2 (v19 RL) + PiPER-L 控制台 (./go2piper.sh)
   ./go2piper.sh park                    【会动臂】确认趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
   ./go2piper.sh down                    【安全收尾】若未趴稳先缓趴 -> 按序停 T4/T3/T2/T1 -> 停监看台 -> 断电提示
 
-首次接入与网络配置：
-  ./go2piper.sh setup [--dry-run]       【首次接入】自动探测本机环境写入 .env.local，并配置 SSH 指纹与免密登录
+环境初始化与网络配置：
+  ./go2piper.sh setup [--dry-run]       【环境初始化】自动探测本机环境写入 .env.local，并配置 SSH 指纹与免密登录
   ./go2piper.sh board-net-setup [--plan|--apply|--rollback]
-                                        【板端通用路由】部署/预览/回滚板端全屋 Wi-Fi 多机策略路由（开机自启）
+                                        【板端无线路由】部署/预览/回滚板端多客户端 Wi-Fi 策略路由（开机自启）
 
 常用辅助与单测命令：
   ./go2piper.sh lie                     【会缓趴】安全缓趴回 PASSIVE 并核验四小腿趴稳
@@ -186,14 +186,14 @@ cmd_up() {
     exit 0
   fi
 
-  # 多人共享防抢占安全检查：若本机未运行 tmux，但板端已有他人的 go2_rl_ctrl 存活，默认阻断防冲突
+  # 并发控制保护：若本机未运行 tmux，但板端已有运行中的 go2_rl_ctrl，默认阻断防多端冲突
   if [[ "$force_takeover" != "true" ]]; then
     local remote_rl_pids=""
     remote_rl_pids="$(ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" -o ConnectTimeout=4 \
       "$BOARD_HOST" "pgrep -f '[g]o2_rl_ctrl' || true" 2>/dev/null || true)"
     if [[ -n "$remote_rl_pids" ]]; then
-      echo "❌ [多人防抢占阻断] 检测到板端 ($BOARD_IP) 已有运行中的 go2_rl_ctrl (PID: ${remote_rl_pids//$'\n'/, })！" >&2
-      echo "   可能有其他同学正在操作机器狗，为防止双端冲突已拒绝启动。" >&2
+      echo "❌ [并发防冲突阻断] 检测到板端 ($BOARD_IP) 已有运行中的 go2_rl_ctrl (PID: ${remote_rl_pids//$'\n'/, })！" >&2
+      echo "   可能有其他终端正在控制机器人，为防止双端冲突已拒绝启动。" >&2
       echo "   请现场确认无人操作后，先在原终端执行 ./go2piper.sh down，或确认安全后加 --force 接管。" >&2
       exit 2
     fi
@@ -688,7 +688,7 @@ cmd_board_net_setup() {
 
   local script_local="$REPO_ROOT/integration/hardware/wifi/board_multi_client_routing.py"
   if [[ "$action" == "plan" ]]; then
-    echo "[board-net-setup] 只读预演板端全屋 Wi-Fi 多机策略路由方案（不修改板端）："
+    echo "[board-net-setup] 只读预演板端多客户端 Wi-Fi 策略路由方案（不修改板端）："
     "$SYSTEM_PY" "$script_local"
     echo ""
     echo "👉 确认无误且板端在线后，执行以下命令一键部署到板端并开机自启："
@@ -701,10 +701,10 @@ cmd_board_net_setup() {
     "$script_local" "${BOARD_HOST}:/tmp/board_multi_client_routing.py"
 
   if [[ "$action" == "apply" ]]; then
-    echo "[board-net-setup] 即将安装板端多机策略路由与开机自启服务（以下 sudo 提示输入板端 lzq 密码）："
+    echo "[board-net-setup] 即将安装板端多客户端策略路由与开机自启服务（以下 sudo 提示输入板端 lzq 密码）："
     ssh -t -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST" \
       "sudo /usr/bin/python3 /tmp/board_multi_client_routing.py --install-systemd --apply --confirm ENABLE_BOARD_MULTI_CLIENT_WIFI"
-    echo "✅ [board-net-setup 完成] 全屋连上实验室 Wi-Fi 的任意同学均可直接 SSH 与双向通信 $BOARD_IP！"
+    echo "✅ [board-net-setup 完成] 同一局域网 Wi-Fi 下的开发机均可直接通过 SSH 与无线端口双向通信 $BOARD_IP。"
   else
     echo "[board-net-setup] 即将回滚板端多机策略路由（以下 sudo 提示输入板端 lzq 密码）："
     ssh -t -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST" \

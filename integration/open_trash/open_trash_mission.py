@@ -1744,6 +1744,17 @@ class LiveGo2RobotAdapter:
                         )
                 except Exception:
                     pass
+            if res.returncode == 6 and res_file.is_file():
+                try:
+                    rdoc6 = json.loads(res_file.read_text(encoding="utf-8"))
+                    rej_xy = rdoc6.get("rejected_map_xy")
+                    if isinstance(rej_xy, list) and len(rej_xy) == 2:
+                        entry.map_x = float(rej_xy[0])
+                        entry.map_y = float(rej_xy[1])
+                        if self.memory is not None:
+                            self.memory.save()
+                except Exception:
+                    pass
             if res.returncode != 0:
                 log_file = self.run_dir / f"step_{self._step_idx:02d}_approach_{entry.id}.log"
                 try:

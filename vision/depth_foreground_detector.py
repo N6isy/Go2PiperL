@@ -27,10 +27,10 @@ class DepthForegroundConfig:
     enabled: bool = True
     stride: int = 4
     min_depth_m: float = 0.35
-    max_depth_m: float = 1.55
+    max_depth_m: float = 1.35
     min_body_x_m: float = 0.28
-    max_body_x_m: float = 1.55
-    max_abs_body_y_m: float = 1.15
+    max_body_x_m: float = 1.30
+    max_abs_body_y_m: float = 1.05
     # 地面拟合参数
     ground_init_z_min_m: float = -0.14
     ground_init_z_max_m: float = 0.09
@@ -38,8 +38,11 @@ class DepthForegroundConfig:
     min_plane_nz: float = 0.965  # 与水平面夹角 <= ~15°
     min_plane_inliers: int = 240
     ransac_iters: int = 40
-    # 前景物体尺寸与孤立性硬门禁
-    min_height_m: float = 0.025
+    # 前景物体尺寸与孤立性硬门禁（近中距 2.8cm、稍远处 3.4cm 抑制反光噪点）
+    min_height_m: float = 0.028
+    far_min_height_m: float = 0.034
+    far_height_switch_x_m: float = 0.95
+    min_median_height_m: float = 0.018
     max_height_m: float = 0.23
     tall_column_height_m: float = 0.26
     min_span_m: float = 0.032
@@ -230,15 +233,14 @@ def detect_depth_foreground_objects(
         min_inliers=cfg.min_plane_inliers,
         iters=cfg.ransac_iters,
     )
-    if plane is not None:
-        normal, d_plane = plane
-        h_plane = bx * float(normal[0]) + by * float(normal[1]) + bz * float(normal[2]) + float(d_plane)
-        diag["plane_fitted"] = True
-        diag["plane_normal"] = [round(float(v), 4) for v in normal]
-        diag["plane_d"] = round(float(d_plane), 4)
-    else:
-        # 安全回退：使用已补偿 IMU 俯仰的外参地平面 z=0
-        h_plane = bz
+    if plane is None:
+        # 未能拟合出可靠地平面时（如贴障或大幅晃动），保守不输出深度前景候选，交由 YOLOE 语义通道处理
+        return [], diag
+    normal, d_plane = plane
+    h_plane = bx * float(normal[0]) + by * float(normal[1]) + bz * float(normal[2]) + float(d_plane)
+    diag["plane_fitted"] = True
+    diag["plane_normal"] = [round(float(v), 4) for v in normal]
+    diag["plane_d"] = round(float(d_plane), 4)
 
     # 1) 提取前景凸起区（保留到 tall_column_height_m 以上用于判断是否是向上延伸的桌腿/家具）
     fg_mask = roi_valid & (h_plane >= float(cfg.min_height_m)) & (h_plane <= float(cfg.tall_column_height_m) + 0.12)
@@ -281,18 +283,20 @@ def detect_depth_foreground_objects(
         x2 = min(w_img, (x1_s + w_s) * s)
         y2 = min(h_img, (y1_s + h_s) * s)
 
+        c_bx = bx[comp_mask]
+        c_by = by[comp_mask]
+        c_d = z_sub[comp_mask]
+        med_bx = float(np.median(c_bx))
+
         c_h = h_plane[comp_mask]
         h_p92 = float(np.percentile(c_h, 92))
-        if h_p92 < float(cfg.min_height_m) or h_p92 > float(cfg.max_height_m):
+        eff_min_h = float(cfg.far_min_height_m) if med_bx > float(cfg.far_height_switch_x_m) else float(cfg.min_height_m)
+        if h_p92 < eff_min_h or h_p92 > float(cfg.max_height_m):
             continue
 
         # 贴近画幅顶边的高物体（大概率是截断的桌沿/椅背），拦截
         if y1 <= int(cfg.top_border_reject_px) and h_p92 >= 0.08:
             continue
-
-        c_bx = bx[comp_mask]
-        c_by = by[comp_mask]
-        c_d = z_sub[comp_mask]
 
         bx_lo, bx_hi = float(np.percentile(c_bx, 5)), float(np.percentile(c_bx, 95))
         by_lo, by_hi = float(np.percentile(c_by, 5)), float(np.percentile(c_by, 95))
@@ -302,9 +306,9 @@ def detect_depth_foreground_objects(
         if est_span < float(cfg.min_span_m) or est_span > float(cfg.max_span_m):
             continue
 
-        # 极薄贴地假影排除：中位高度过低但面积巨大（常见瓷砖反光波纹）
+        # 主体中位高度门禁：排除瓷砖反光波纹或极薄噪点毛刺
         h_med = float(np.median(c_h))
-        if h_med < 0.018 and est_span > 0.22:
+        if h_med < float(cfg.min_median_height_m):
             continue
 
         bbox = [int(x1), int(y1), int(x2), int(y2)]
@@ -323,7 +327,6 @@ def detect_depth_foreground_objects(
         if suppressed_by_neg:
             continue
 
-        med_bx = float(np.median(c_bx))
         med_by = float(np.median(c_by))
         med_d = float(np.median(c_d))
         # 与 DepthFilter 符号约定严格一致：目标在画面右侧 (+X_right / -body_y) -> bearing_deg > 0

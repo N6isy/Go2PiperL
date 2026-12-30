@@ -252,6 +252,12 @@ class ApproachLockFilter:
                 if radial_diff > max_radial_diff:
                     continue
                 euclid = math.hypot(bx - anchor_xy[0], by - anchor_xy[1])
+                # 启用 match_any_class 后限制横向欧氏跨度，防止跨半个视野吸错到同半径的旁边物体
+                if match_any_class:
+                    is_same_lbl = bool(allowed_labels) and (str(d.get("label", "")) in allowed_labels)
+                    max_euclid = max(0.65, 0.55 * r_anchor) if is_same_lbl else max(0.50, 0.45 * r_anchor)
+                    if euclid > max_euclid:
+                        continue
                 score = _rank_score(d, radial_diff + 0.35 * euclid)
                 if score < best_score:
                     best_score = score

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""板端多同学全屋 Wi-Fi 通用接口优先级与策略路由配置器（零运动指令、可一键回滚）。
+"""板端多客户端 Wi-Fi 通用接口优先级与策略路由配置器（零运动指令、可一键回滚）。
 
 背景与设计原则：
 - Go2 板端 Orin 同时连接两张网卡且共用 192.168.123.0/24 子网：
     1) eth0 (192.168.123.18/24): 狗本体有线内网（主控 MCU 192.168.123.161 等，500Hz RL 核心链路）；
-    2) wlan0 (192.168.123.117/24): 实验室屋子 5GHz Wi-Fi（metric=600，低于 eth0）。
-- 旧版只给单台开发机 (.111/32) 加主机路由，导致屋里其他同学（任意 DHCP IP）SSH 连板端时，
-  回包按主路由表被扔进 eth0 黑洞而超时，且板端无法主动连回其他同学电脑的 YOLOE (:18875) 与 RL UDP (:19001)。
+    2) wlan0 (192.168.123.117/24): 局域网 5GHz Wi-Fi（metric=600，低于 eth0）。
+- 旧版只给单台开发机 (.111/32) 加主机路由，导致同一局域网下的其他开发机（任意 DHCP IP）SSH 连板端时，
+  回包按主路由表被扔进 eth0 黑洞而超时，且板端无法主动连回其他开发机的 YOLOE (:18875) 与 RL UDP (:19001)。
 
 本工具通过“两层隔离”彻底根治该问题，同时 100% 保护 eth0 狗本体内网与有线救砖：
 1. 入站源地址策略路由（Policy Routing, table 100）：
    - `ip route replace 192.168.123.0/24 dev wlan0 src 192.168.123.117 table 100`
    - `ip rule add from 192.168.123.117/32 table 100 priority 100`
-   -> 全屋任意 IP 同学访问 192.168.123.117（SSH/相机/监视），回包 100% 原路走 wlan0，绝不掉进 eth0！
+   -> 局域网内任意 IP 客户端访问 192.168.123.117（SSH/相机/监视），回包 100% 原路走 wlan0，绝不掉进 eth0！
 2. 出站精确分流（最长前缀匹配，不改 eth0 默认 metric）：
    - 狗本体固定内网节点（默认 192.168.123.161/32 及可扩展列表）显式以 /32 钉死在 eth0（最高优先级）；
    - 路由器 Wi-Fi 客户端高段地址池（默认 192.168.123.64/26 即 .64~.127，以及 192.168.123.128/25 即 .128~.254）
@@ -148,14 +148,14 @@ def build_apply_and_rollback_commands(spec: MultiClientRoutingSpec) -> tuple[lis
         apply_cmds.append(["ip", "route", "replace", f"{host}/32", "dev", s.internal_iface, "metric", "10"])
         rollback_cmds.append(["ip", "route", "del", f"{host}/32", "dev", s.internal_iface])
 
-    # 3) 出站分流：屋子 Wi-Fi 高段 DHCP 池走 wlan0，使板端能主动连回任意同学的 YOLOE(:18875) 和 RL UDP(:19001)
+    # 3) 出站分流：局域网 Wi-Fi 高段 DHCP 池走 wlan0，使板端能主动连回任意开发机的 YOLOE(:18875) 和 RL UDP(:19001)
     for cidr in s.wifi_client_cidrs:
         apply_cmds.append(
             ["ip", "route", "replace", cidr, "dev", s.wifi_iface, "src", s.wifi_ip, "metric", str(s.wifi_cidr_metric)]
         )
         rollback_cmds.append(["ip", "route", "del", cidr, "dev", s.wifi_iface])
 
-    # 4) 入站源地址策略路由（table 100）：任何同学任意 IP 访问 wifi_ip，回包 100% 原路走 wlan0
+    # 4) 入站源地址策略路由（table 100）：任意局域网客户端访问 wifi_ip，回包 100% 原路走 wlan0
     apply_cmds.append(
         ["ip", "route", "replace", s.wifi_subnet, "dev", s.wifi_iface, "src", s.wifi_ip, "table", str(s.policy_table)]
     )
@@ -293,9 +293,9 @@ def main(argv: list[str] | None = None) -> int:
                         "192.168.123.161 (Go2 MCU)": resolve_expected_outbound_interface("192.168.123.161", spec),
                         "192.168.123.15 (内网设备)": resolve_expected_outbound_interface("192.168.123.15", spec),
                         "192.168.123.10 (有线救砖)": resolve_expected_outbound_interface("192.168.123.10", spec),
-                        "192.168.123.111 (同学A)": resolve_expected_outbound_interface("192.168.123.111", spec),
-                        "192.168.123.125 (同学B)": resolve_expected_outbound_interface("192.168.123.125", spec),
-                        "192.168.123.210 (同学C)": resolve_expected_outbound_interface("192.168.123.210", spec),
+                        "192.168.123.111 (开发机A)": resolve_expected_outbound_interface("192.168.123.111", spec),
+                        "192.168.123.125 (开发机B)": resolve_expected_outbound_interface("192.168.123.125", spec),
+                        "192.168.123.210 (开发机C)": resolve_expected_outbound_interface("192.168.123.210", spec),
                     },
                     "motion_commands_sent": False,
                 },

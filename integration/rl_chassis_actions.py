@@ -219,7 +219,8 @@ def extract_object_measurements(
                     continue
                 bx = float(bx_raw)
                 by = float(by_raw)
-                brg = float(item.get("bearing_deg", math.degrees(math.atan2(by, max(bx, 0.05)))))
+                # 统一符号约定：+by 目标在左侧 -> bearing_deg < 0；-by 目标在右侧 -> bearing_deg > 0
+                brg = float(item.get("bearing_deg", math.degrees(math.atan2(-by, max(bx, 0.05)))))
                 conf = float(item.get("confidence", 0.5))
                 depth = float(item.get("depth_m", math.hypot(bx, by)))
                 if all(math.isfinite(v) for v in (bx, by, brg, conf, depth)):
@@ -242,7 +243,8 @@ def extract_object_measurements(
                 continue
             try:
                 bx, by = float(xyz[0]), float(xyz[1])
-                brg = math.degrees(math.atan2(by, max(bx, 0.05)))
+                # 统一符号约定：+by 目标在左侧 -> bearing_deg < 0（左转 +yaw）；-by 目标在右侧 -> bearing_deg > 0（右转 -yaw）
+                brg = math.degrees(math.atan2(-by, max(bx, 0.05)))
                 conf = float(item.get("confidence", 0.5))
                 depth = float(item.get("depth_m", math.hypot(bx, by)))
                 if all(math.isfinite(v) for v in (bx, by, brg, conf, depth)):
@@ -1806,8 +1808,39 @@ def main() -> int:
                         initial_label=initial_label,
                         semantic_classes=semantic_classes,
                     )
+                    # 若纯深度未知物在锚点外沿 (>0.66m) 尚未看清类别，先凑近至 ~0.58m 贴脸复看 1 次再决定是否拒抓
+                    if dec_cls == "REJECT_NON_TRASH" and meas.body_x_m > 0.66:
+                        step_closer = clamp(meas.body_x_m - 0.58, 0.05, 0.22)
+                        print(
+                            f"[近距细看凑近] 深度目标当前在 {meas.body_x_m:.2f}m 尚未出语义，"
+                            f"温和前进 +{step_closer:.2f}m 至 ~0.58m 贴脸复看 1 次...",
+                            flush=True,
+                        )
+                        ok_cl, msg_cl = node.execute_forward_m(step_closer, timeout_s=10.0, abort_fn=_approach_fwd_guard)
+                        if ok_cl:
+                            import re as _re_cl
+                            m_cl = _re_cl.search(r"actual=([+-]?[0-9.]+)", str(msg_cl))
+                            act_cl = float(m_cl.group(1)) if m_cl else step_closer
+                            sync_approach_lock_file(args.lock_file, delta_forward_m=act_cl)
+                            new_bx = max(0.35, meas.body_x_m - act_cl)
+                            meas = ObjectMeasurement(
+                                meas.class_name, new_bx, meas.body_y_m, meas.bearing_deg, meas.confidence, new_bx
+                            )
+                            sem_samples = _sample_close_range_semantic(meas.body_x_m, meas.body_y_m, duration_s=1.15)
+                            dec_cls, verified_lbl, why_cls = select_close_range_verified_label(
+                                sem_samples,
+                                initial_label=initial_label,
+                                semantic_classes=semantic_classes,
+                            )
+
                     print(f"[近距细看定类] {why_cls}", flush=True)
                     if dec_cls == "REJECT_NON_TRASH":
+                        rej_map_xy = None
+                        mp_rej = node.lookup_xyyaw("map")
+                        if mp_rej is not None:
+                            rx_m = mp_rej[0] + math.cos(mp_rej[2]) * meas.body_x_m - math.sin(mp_rej[2]) * meas.body_y_m
+                            ry_m = mp_rej[1] + math.sin(mp_rej[2]) * meas.body_x_m + math.cos(mp_rej[2]) * meas.body_y_m
+                            rej_map_xy = [round(float(rx_m), 4), round(float(ry_m), 4)]
                         if args.result_file:
                             atomic_write_json(
                                 args.result_file,
@@ -1818,6 +1851,7 @@ def main() -> int:
                                     "reason": why_cls,
                                     "anchor_body_x_m": meas.body_x_m,
                                     "anchor_body_y_m": meas.body_y_m,
+                                    "rejected_map_xy": rej_map_xy,
                                 },
                             )
                         return 6

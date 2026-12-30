@@ -292,6 +292,64 @@ class TestDepthForegroundAndCloseVerify(unittest.TestCase):
         )
         self.assertEqual((dec, lbl), ("KEEP_INITIAL", "bowl"))
 
+    def test_depth_foreground_returns_empty_when_ground_plane_cannot_be_fitted(self) -> None:
+        mount = CameraMount(forward_offset_m=0.179, lateral_offset_m=-0.009, height_m=0.399, pitch_down_deg=40.34)
+        intr = types.SimpleNamespace(fx=605.0, fy=605.0, cx=320.0, cy=240.0)
+        # 模拟全画面为贴近墙面（无地面内点）-> 绝不回退硬切爆出一堆假前景
+        wall_depth = np.full((480, 640), 0.45, dtype=np.float32)
+        props, diag = detect_depth_foreground_objects(wall_depth, intr, mount)
+        self.assertFalse(diag["plane_fitted"])
+        self.assertEqual(props, [])
+
+    def test_reacquire_cross_class_euclidean_guard_blocks_distant_same_radius_distractor(self) -> None:
+        flt = ApproachLockFilter(lost_timeout_s=0.45)
+        lock = {
+            "active": True,
+            "target_label": "banana",
+            "fallback_label": "banana",
+            "match_any_class": True,
+            "anchor_body_xyz": [1.0, 0.0, 0.04],
+            "lock_radius_m": 0.35,
+            "allow_reacquire": True,
+            "reacquire_timeout_s": 0.45,
+            "expose_as_class": "open_target",
+            "updated_at": 1798000000.0,
+        }
+        # 同极径 r=1.0m 但位于极偏侧 (0.65, +0.76)，欧氏距离=0.84m > 0.50m 的另一个未知物体，绝不能吸错！
+        far_side_unknown = {
+            "label": UNKNOWN_OBJECT_LABEL,
+            "confidence": 0.65,
+            "body_x": 0.65,
+            "body_y": 0.76,
+            "body_z": 0.06,
+            "bearing_deg": -49.5,
+            "depth_m": 1.0,
+            "mask_pixels": 400,
+            "bbox_xyxy": [20, 180, 90, 240],
+            "source": "depth_geom",
+        }
+        out = flt.filter_targets([far_side_unknown], lock, now_mono=10.0)
+        self.assertEqual(out, [], "跨类重捕获不应跨越半场吸附到同极径但欧氏距离过远的旁侧物体")
+
+    def test_extract_object_measurements_open_detections_bearing_sign_matches_right_handed_convention(self) -> None:
+        from integration.rl_chassis_actions import extract_object_measurements
+
+        st_left = {
+            "camera_ok": True,
+            "targets": [],
+            "open_detections": [{"label": "bowl", "body_xyz": [0.80, +0.20, 0.07], "confidence": 0.75}],
+        }
+        st_right = {
+            "camera_ok": True,
+            "targets": [],
+            "open_detections": [{"label": "bowl", "body_xyz": [0.80, -0.20, 0.07], "confidence": 0.75}],
+        }
+        m_left = extract_object_measurements(st_left, {"bowl"})
+        m_right = extract_object_measurements(st_right, {"bowl"})
+        # 目标在左侧 (+by) -> bearing < 0（驱动左转 +yaw）；目标在右侧 (-by) -> bearing > 0（驱动右转 -yaw）
+        self.assertLess(m_left[0].bearing_deg, -10.0)
+        self.assertGreater(m_right[0].bearing_deg, 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,7 +88,7 @@ with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[2]}/health", timeout=2.
     h = json.loads(r.read().decode("utf-8"))
 cur_pos = sorted(str(x).strip() for x in (h.get("positive_prompts") or []))
 cur_neg = sorted(str(x).strip() for x in (h.get("negative_prompts") or []))
-if cur_pos != want_pos or cur_neg != want_neg or not bool(h.get("supports_containment_suppress")) or not bool(h.get("wrist_closeup_synonym_fallback")):
+if cur_pos != want_pos or cur_neg != want_neg or not bool(h.get("supports_containment_suppress")) or not bool(h.get("supports_negative_boxes")) or not bool(h.get("wrist_closeup_synonym_fallback")):
     sys.exit(1)
 sys.exit(0)
 CHKPY
