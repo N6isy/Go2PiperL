@@ -14,20 +14,25 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-GO2_SETUP="/home/liuzeqi/EAI/go2/go2_ros2_nav/setup_go2_nav.sh"
-SYSTEM_PY="/usr/bin/python3"
-ISAACLAB_PY="/home/liuzeqi/miniconda3/envs/isaaclab/bin/python"
+# 加载本机 .env.local 并自动探测本机 Wi-Fi IP / 网卡 / ROS2 / Python（彻底去单人硬编码）
+# shellcheck source=scripts/load_local_env.sh
+source "$REPO_ROOT/scripts/load_local_env.sh"
 
-BOARD_USER="${GO2_BOARD_USER:-lzq}"
-BOARD_IP="${GO2_BOARD_IP:-192.168.123.117}"
-BOARD_HOST="${GO2_BOARD_HOST:-${BOARD_USER}@${BOARD_IP}}"
-DEV_IP="${GO2_DEV_IP:-192.168.123.111}"
-RL_DOMAIN_ID="${GO2_RL_LOCAL_DOMAIN_ID:-10}"
+GO2_SETUP="$GO2_SETUP"
+SYSTEM_PY="/usr/bin/python3"
+ISAACLAB_PY="$GO2_ISAACLAB_PY"
+
+BOARD_USER="$GO2_BOARD_USER"
+BOARD_IP="$GO2_BOARD_IP"
+BOARD_HOST="$GO2_BOARD_HOST"
+HOST_KEY_ALIAS="$GO2_HOST_KEY_ALIAS"
+DEV_IP="$GO2_DEV_IP"
+RL_DOMAIN_ID="$GO2_RL_LOCAL_DOMAIN_ID"
 LOCAL_DDS_XML="$REPO_ROOT/integration/config/cyclonedds_local_lo.xml"
 BRIDGE_STATE_FILE="${GO2_RL_BRIDGE_STATE_FILE:-/tmp/go2_rl_bridge_state.json}"
 TMUX_SESSION="${GO2_PIPER_TMUX_SESSION:-go2piper_rl}"
 STACK_DIR="/tmp/go2piper_rl_stack"
-YOLOE_PORT="${GO2_YOLOE_PORT:-18875}"
+YOLOE_PORT="$GO2_YOLOE_PORT"
 
 # 构造纯净无 conda 的 PATH（根治 rviz2 GLXContext / rclpy 版本冲突）
 clean_system_path() {
@@ -101,6 +106,11 @@ Go2 (v19 RL) + PiPER-L 控制台 (./go2piper.sh)
   ./go2piper.sh park                    【会动臂】确认趴稳空载 -> 8% 柔速防砸收纳 -> 停板端相机
   ./go2piper.sh down                    【安全收尾】若未趴稳先缓趴 -> 按序停 T4/T3/T2/T1 -> 停监看台 -> 断电提示
 
+首次接入与网络配置：
+  ./go2piper.sh setup [--dry-run]       【首次接入】自动探测本机环境写入 .env.local，并配置 SSH 指纹与免密登录
+  ./go2piper.sh board-net-setup [--plan|--apply|--rollback]
+                                        【板端通用路由】部署/预览/回滚板端全屋 Wi-Fi 多机策略路由（开机自启）
+
 常用辅助与单测命令：
   ./go2piper.sh lie                     【会缓趴】安全缓趴回 PASSIVE 并核验四小腿趴稳
   ./go2piper.sh grasp "<英文提示>" [--hover-only]
@@ -157,21 +167,36 @@ cmd_recover() {
 
 cmd_up() {
   local use_rviz="true"
+  local force_takeover="false"
   while (( $# > 0 )); do
     case "$1" in
       --no-rviz) use_rviz="false"; shift ;;
       --rviz) use_rviz="true"; shift ;;
-      *) echo "未知参数: $1（支持 --no-rviz）" >&2; exit 2 ;;
+      --force) force_takeover="true"; shift ;;
+      *) echo "未知参数: $1（支持 --no-rviz / --force）" >&2; exit 2 ;;
     esac
   done
 
   command -v tmux >/dev/null 2>&1 || { echo "[ERROR] 未安装 tmux，请先 sudo apt install tmux" >&2; exit 2; }
-  [[ -r "$GO2_SETUP" ]] || { echo "[ERROR] 缺少 ROS 2 环境脚本: $GO2_SETUP" >&2; exit 2; }
+  [[ -r "$GO2_SETUP" ]] || { echo "[ERROR] 缺少 ROS 2 环境脚本: $GO2_SETUP（请运行 ./go2piper.sh setup 检查 .env.local）" >&2; exit 2; }
 
   if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
     echo "[INFO] RL 四联后台会话 '$TMUX_SESSION' 已在运行，避免重复启动冲突实例。"
     echo "       查看日志: ./go2piper.sh logs | 查看状态: ./go2piper.sh status | 安全关闭: ./go2piper.sh down"
     exit 0
+  fi
+
+  # 多人共享防抢占安全检查：若本机未运行 tmux，但板端已有他人的 go2_rl_ctrl 存活，默认阻断防冲突
+  if [[ "$force_takeover" != "true" ]]; then
+    local remote_rl_pids=""
+    remote_rl_pids="$(ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" -o ConnectTimeout=4 \
+      "$BOARD_HOST" "pgrep -f '[g]o2_rl_ctrl' || true" 2>/dev/null || true)"
+    if [[ -n "$remote_rl_pids" ]]; then
+      echo "❌ [多人防抢占阻断] 检测到板端 ($BOARD_IP) 已有运行中的 go2_rl_ctrl (PID: ${remote_rl_pids//$'\n'/, })！" >&2
+      echo "   可能有其他同学正在操作机器狗，为防止双端冲突已拒绝启动。" >&2
+      echo "   请现场确认无人操作后，先在原终端执行 ./go2piper.sh down，或确认安全后加 --force 接管。" >&2
+      exit 2
+    fi
   fi
 
   local ts log_dir clean_path
@@ -543,7 +568,7 @@ cmd_park() {
 }
 
 cmd_rviz() {
-  local rviz_cfg="/home/liuzeqi/EAI/go2/go2_ros2_nav/install/share/go2_slam/rviz/go2.rviz"
+  local rviz_cfg="${GO2_RVIZ_CFG:-$(dirname -- "$GO2_SETUP")/install/share/go2_slam/rviz/go2.rviz}"
   local clean_path
   clean_path="$(clean_system_path)"
   mkdir -p "$STACK_DIR"
@@ -563,11 +588,136 @@ cmd_rviz() {
   echo "✅ [rviz 已启动] PID=$!（日志: $STACK_DIR/rviz_standalone.log）"
 }
 
+cmd_setup() {
+  local dry_run="false"
+  while (( $# > 0 )); do
+    case "$1" in
+      --dry-run) dry_run="true"; shift ;;
+      --board-ip) BOARD_IP="$2"; BOARD_HOST="${BOARD_USER}@${BOARD_IP}"; shift 2 ;;
+      *) echo "用法: ./go2piper.sh setup [--dry-run] [--board-ip <IP>]" >&2; exit 2 ;;
+    esac
+  done
+
+  echo "===================================================================="
+  echo "[setup] Go2PiperL 首次接入向导（自动探测本机环境 + SSH 指纹与免密配置）"
+  echo "===================================================================="
+  echo "  板端地址       : $BOARD_HOST (HostKeyAlias=$HOST_KEY_ALIAS)"
+  echo "  本机无线出接口 : ${GO2_WIFI_IFACE} (本机 IP: ${DEV_IP})"
+  echo "  ROS 2 导航脚本 : ${GO2_SETUP} ($( [[ -r "$GO2_SETUP" ]] && echo '已找到' || echo '未找到，请按需在 .env.local 填写' ))"
+  echo "  YOLOE Python   : ${ISAACLAB_PY} ($( [[ -x "$ISAACLAB_PY" ]] && echo '可执行' || echo '不可执行，请在 .env.local 填写' ))"
+  echo "  RViz 配置      : ${GO2_RVIZ_CFG}"
+
+  if [[ "$dry_run" == "true" ]]; then
+    echo ""
+    echo "[DRY-RUN] 未写入 .env.local，也未连接板端或修改 ~/.ssh。"
+    return 0
+  fi
+
+  local env_file="$REPO_ROOT/.env.local"
+  if [[ ! -f "$env_file" ]]; then
+    cat >"$env_file" <<EOF
+# 由 ./go2piper.sh setup 自动生成（已加入 .gitignore，不会上传到 GitHub）
+GO2_BOARD_USER=$BOARD_USER
+GO2_BOARD_IP=$BOARD_IP
+GO2_HOST_KEY_ALIAS=$HOST_KEY_ALIAS
+# 留空 GO2_WIFI_IFACE 与 GO2_DEV_IP，以便每次连屋子 Wi-Fi 自动探测动态 DHCP IP
+GO2_SETUP=$GO2_SETUP
+GO2_ISAACLAB_PY=$ISAACLAB_PY
+GO2_RVIZ_CFG=$GO2_RVIZ_CFG
+GO2_DEPTH_FOREGROUND_ENABLE=1
+EOF
+    echo "✅ 已生成本机配置文件: $env_file"
+  else
+    echo "ℹ️  保留已有本机配置文件: $env_file"
+  fi
+
+  mkdir -p "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  local pub_key=""
+  for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+    if [[ -f "$k" ]]; then
+      pub_key="$k"
+      break
+    fi
+  done
+  if [[ -z "$pub_key" ]]; then
+    echo "[setup] 未发现本机 SSH 公钥，正在生成 ~/.ssh/id_ed25519 ..."
+    ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+    pub_key="$HOME/.ssh/id_ed25519.pub"
+  fi
+
+  echo "[setup] 正在扫描并登记板端主机指纹 (HostKeyAlias=$HOST_KEY_ALIAS)..."
+  local scanned=""
+  if ! scanned="$(ssh-keyscan -T 5 -t ed25519,rsa "$BOARD_IP" 2>/dev/null)" || [[ -z "$scanned" ]]; then
+    echo "❌ 无法连接板端 $BOARD_IP:22！" >&2
+    echo "   请检查：1) 本机是否已连接实验室 Wi-Fi；2) 机器狗是否已开机；3) 板端是否已运行过一次 ./go2piper.sh board-net-setup --apply。" >&2
+    exit 1
+  fi
+  local known="$HOME/.ssh/known_hosts"
+  touch "$known"
+  chmod 600 "$known"
+  ssh-keygen -R "$HOST_KEY_ALIAS" -f "$known" >/dev/null 2>&1 || true
+  ssh-keygen -R "$BOARD_IP" -f "$known" >/dev/null 2>&1 || true
+  printf '%s\n' "$scanned" >> "$known"
+  printf '%s\n' "$scanned" | sed "s/^${BOARD_IP} /${HOST_KEY_ALIAS} /" >> "$known"
+
+  if ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" -o ConnectTimeout=5 "$BOARD_HOST" true 2>/dev/null; then
+    echo "✅ SSH 免密与指纹校验已就绪，无需重复上传公钥！"
+  else
+    echo "[setup] 正在上传本机 SSH 公钥到板端（接下来请输入一次板端 lzq 登录密码）..."
+    ssh-copy-id -i "$pub_key" -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST"
+    ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" -o ConnectTimeout=5 "$BOARD_HOST" true
+    echo "✅ SSH 免密与指纹配置完成！"
+  fi
+
+  echo ""
+  echo "🎉 [setup 完成] 您现在可以直接按标准 7 步运行项目："
+  echo "   ./go2piper.sh prepare -> recover -> up -> stand -> run 1 -> park -> down"
+}
+
+cmd_board_net_setup() {
+  local action="plan"
+  while (( $# > 0 )); do
+    case "$1" in
+      --plan) action="plan"; shift ;;
+      --apply) action="apply"; shift ;;
+      --rollback) action="rollback"; shift ;;
+      *) echo "用法: ./go2piper.sh board-net-setup [--plan | --apply | --rollback]" >&2; exit 2 ;;
+    esac
+  done
+
+  local script_local="$REPO_ROOT/integration/hardware/wifi/board_multi_client_routing.py"
+  if [[ "$action" == "plan" ]]; then
+    echo "[board-net-setup] 只读预演板端全屋 Wi-Fi 多机策略路由方案（不修改板端）："
+    "$SYSTEM_PY" "$script_local"
+    echo ""
+    echo "👉 确认无误且板端在线后，执行以下命令一键部署到板端并开机自启："
+    echo "   ./go2piper.sh board-net-setup --apply"
+    return 0
+  fi
+
+  echo "[board-net-setup] 正在上传 board_multi_client_routing.py 至板端 ($BOARD_HOST)..."
+  scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" -o ConnectTimeout=5 \
+    "$script_local" "${BOARD_HOST}:/tmp/board_multi_client_routing.py"
+
+  if [[ "$action" == "apply" ]]; then
+    echo "[board-net-setup] 即将安装板端多机策略路由与开机自启服务（以下 sudo 提示输入板端 lzq 密码）："
+    ssh -t -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST" \
+      "sudo /usr/bin/python3 /tmp/board_multi_client_routing.py --install-systemd --apply --confirm ENABLE_BOARD_MULTI_CLIENT_WIFI"
+    echo "✅ [board-net-setup 完成] 全屋连上实验室 Wi-Fi 的任意同学均可直接 SSH 与双向通信 $BOARD_IP！"
+  else
+    echo "[board-net-setup] 即将回滚板端多机策略路由（以下 sudo 提示输入板端 lzq 密码）："
+    ssh -t -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST" \
+      "sudo /usr/bin/python3 /tmp/board_multi_client_routing.py --rollback --confirm ENABLE_BOARD_MULTI_CLIENT_WIFI"
+    echo "✅ [board-net-setup 已回滚]"
+  fi
+}
+
 cmd_stock() {
   echo "[stock] 先安全关闭本地 RL 底座..."
   cmd_down
   echo "[stock] 调用板端 switch_to_stock_sportmode.sh 恢复原厂 SportMode..."
-  ssh -t -S none -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.123.18 "$BOARD_HOST" \
+  ssh -t -S none -o StrictHostKeyChecking=yes -o "HostKeyAlias=$HOST_KEY_ALIAS" "$BOARD_HOST" \
     "cd /home/lzq/Project/go2_rl_deploy && bash scripts/switch_to_stock_sportmode.sh"
   echo "✅ [stock 完成] 板端已恢复原厂 SportMode。"
 }
@@ -576,6 +726,8 @@ main() {
   local cmd="${1:-help}"
   if (( $# > 0 )); then shift; fi
   case "$cmd" in
+    setup) cmd_setup "$@" ;;
+    board-net-setup) cmd_board_net_setup "$@" ;;
     prepare) cmd_prepare "$@" ;;
     recover) cmd_recover "$@" ;;
     up) cmd_up "$@" ;;

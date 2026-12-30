@@ -11,17 +11,15 @@ from piper_l_task.go2_runtime import load,endpoint,remote_command
 
 def check_wireless(config):
     routing=config['routing']
-    interface=routing['laptop_interface']
-    address=routing['laptop_ip']
-    raw=subprocess.check_output(['ip','-j','-4','address','show','dev',interface],text=True,timeout=5)
-    actual=[entry['local'] for link in json.loads(raw) for entry in link.get('addr_info',[])]
-    if address not in actual:
-        raise ValueError(f'开发机无线接口 {interface} 当前 IPv4 {actual}，项目要求 {address}。'
-                         '请核对路由器 DHCP 预约并重新关联 Wi-Fi。')
     board=routing['board_wifi_ip']
     routes=json.loads(subprocess.check_output(['ip','-j','route','get',board],text=True,timeout=5))
-    if not routes or routes[0].get('dev')!=interface or routes[0].get('prefsrc')!=address:
-        raise ValueError(f'到板端 {board} 的路由未使用约定的 Wi-Fi 接口及源地址。')
+    if not routes or not routes[0].get('dev') or not routes[0].get('prefsrc'):
+        raise ValueError(f'本机未找到通往板端 {board} 的有效网络路由，请先连接实验室 Wi-Fi。')
+    actual_dev=str(routes[0]['dev'])
+    actual_ip=str(routes[0]['prefsrc'])
+    if actual_dev=='lo' or actual_ip=='127.0.0.1':
+        raise ValueError(f'到板端 {board} 的路由指向环回口 lo，请检查本机 Wi-Fi 连接。')
+    print(f'本机无线出接口: {actual_dev} ({actual_ip}) -> 板端 {board}',flush=True)
     command=remote_command(config,'wireless',['true'])
     print(f'等待板端无线 SSH（{board}，冷启动最长约 3 分钟）。',flush=True)
     deadline=time.monotonic()+180
@@ -32,9 +30,9 @@ def check_wireless(config):
         if result.returncode==0:return
         error=result.stderr.strip()
         if not any(reason in error for reason in transient):
-            raise ValueError(f'无线 SSH 校验失败（{board}）：{error}')
+            raise ValueError(f'无线 SSH 校验失败（{board}）：{error}（首次接入请先运行 ./go2piper.sh setup 配置免密与指纹）')
         if time.monotonic()>=deadline:
-            raise ValueError(f'等待无线 SSH 超时（{board}）：{error}。请按手册检查板端启动服务。')
+            raise ValueError(f'等待无线 SSH 超时（{board}）：{error}。请检查板端开机状态或确认板端已部署通用多机 Wi-Fi 路由（./go2piper.sh board-net-setup）。')
         time.sleep(3)
 
 
@@ -72,10 +70,17 @@ def main(argv=None):
             '-R','127.0.0.1:18869:127.0.0.1:18869',endpoint(c,a.transport),command])
         if result:return result
     finally:server.shutdown();server.server_close()
-    if subprocess.call(['systemctl','is-active','--quiet','go2-wireless-laptop-routing.service']):
-        print('开发机路由准备：以下 sudo 提示输入开发机 liuzeqi 密码。',flush=True)
-        result=subprocess.call(['sudo','systemctl','start','go2-wireless-laptop-routing.service'])
-        if result:return result
+    has_laptop_unit=subprocess.run(
+        ['systemctl','list-unit-files','go2-wireless-laptop-routing.service'],
+        text=True,capture_output=True,check=False
+    )
+    if 'go2-wireless-laptop-routing.service' in (has_laptop_unit.stdout or ''):
+        if subprocess.call(['systemctl','is-active','--quiet','go2-wireless-laptop-routing.service']):
+            print('开发机可选旧版路由服务准备：以下 sudo 提示输入本机密码。',flush=True)
+            result=subprocess.call(['sudo','systemctl','start','go2-wireless-laptop-routing.service'])
+            if result:return result
+    else:
+        print('本机未安装旧版 SportMode 路由服务（RL 主力模式无需安装），跳过本机路由服务启动。',flush=True)
     print('两端系统准备完成；没有使能或移动机器人。',flush=True)
     return 0
 

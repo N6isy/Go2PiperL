@@ -41,6 +41,12 @@ def load_open_trash_config(path: Path = DEFAULT_PROMPTS_YAML) -> dict[str, Any]:
         raise ValueError(f"positive_prompts 禁止使用抽象词 {bad}，请改为具象实体名词")
     doc["positive_prompts"] = pos
     doc["negative_prompts"] = neg
+    model_cfg = dict(doc.get("model") or {})
+    if os.environ.get("GO2_YOLOE_WEIGHTS"):
+        model_cfg["weights_path"] = os.environ["GO2_YOLOE_WEIGHTS"].strip()
+    if os.environ.get("GO2_YOLOE_CACHE_DIR"):
+        model_cfg["cache_dir"] = os.environ["GO2_YOLOE_CACHE_DIR"].strip()
+    doc["model"] = model_cfg
     return doc
 
 

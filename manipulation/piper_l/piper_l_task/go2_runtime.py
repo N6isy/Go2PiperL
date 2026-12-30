@@ -6,6 +6,7 @@ Wireless setup remains owned by the existing integration/wireless runtime.
 import hashlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -38,6 +39,20 @@ def load(path=None):
     root=path.parent.parent
     route=(root/config['routing_profile']).resolve()
     config['routing']=json.loads(route.read_text());config['_routing_file']=str(route)
+    # 支持多同学通过环境变量（或 .env.local）动态覆盖本机网卡、本机IP、板端IP与ROS2路径，兼容旧配置零破坏
+    if os.environ.get('GO2_BOARD_USER'):
+        config['board_user']=os.environ['GO2_BOARD_USER'].strip()
+    if os.environ.get('GO2_BOARD_IP'):
+        config['routing']['board_wifi_ip']=os.environ['GO2_BOARD_IP'].strip()
+    if os.environ.get('GO2_DEV_IP'):
+        config['routing']['laptop_ip']=os.environ['GO2_DEV_IP'].strip()
+    if os.environ.get('GO2_WIFI_IFACE'):
+        config['routing']['laptop_interface']=os.environ['GO2_WIFI_IFACE'].strip()
+    if os.environ.get('GO2_HOST_KEY_ALIAS'):
+        config['host_key_alias']=os.environ['GO2_HOST_KEY_ALIAS'].strip()
+    nav_override=os.environ.get('GO2_NAV_SETUP') or os.environ.get('GO2_SETUP')
+    if nav_override:
+        config['nav_setup']=nav_override.strip()
     config['_root']=str(root);config['_file']=str(path)
     for k in ('laptop_ip','board_wifi_ip'):
         ipaddress.IPv4Address(config['routing'][k])

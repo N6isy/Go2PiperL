@@ -8,15 +8,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-ISAACLAB_PY="/home/liuzeqi/miniconda3/envs/isaaclab/bin/python"
+# 加载本机 .env.local 并自动探测本机 Wi-Fi IP / ROS2 / Conda Python
+# shellcheck source=../../scripts/load_local_env.sh
+source "$REPO_ROOT/scripts/load_local_env.sh"
+
+ISAACLAB_PY="$GO2_ISAACLAB_PY"
 SYSTEM_PY="/usr/bin/python3"
-GO2_SETUP="/home/liuzeqi/EAI/go2/go2_ros2_nav/setup_go2_nav.sh"
+GO2_SETUP="$GO2_SETUP"
 
 PROMPTS_CONFIG="$REPO_ROOT/vision/config/open_trash_prompts.yaml"
-YOLOE_PORT=18875
-DEV_IP="${GO2_DEV_IP:-192.168.123.111}"
-RGBD_HOST="${GO2_RGBD_HOST:-192.168.123.117}"
-BOARD_HOST="${GO2_BOARD_HOST:-lzq@192.168.123.117}"
+YOLOE_PORT="${GO2_YOLOE_PORT:-18875}"
+DEV_IP="$GO2_DEV_IP"
+RGBD_HOST="$GO2_RGBD_HOST"
+BOARD_HOST="$GO2_BOARD_HOST"
 RELAY_ADDR="${GO2_TASK_RGBD_RELAY:-127.0.0.1:5606}"
 RUN_DIR="$REPO_ROOT/integration/logs/open_trash_$(date +%Y%m%d_%H%M%S)"
 

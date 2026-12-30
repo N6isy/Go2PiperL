@@ -640,7 +640,7 @@ class LiveGo2RobotAdapter:
             self._cyclone_xml = INTEGRATION_DIR / "config" / "cyclonedds_local_lo.xml"
         else:
             self._ros_domain_id = "0"
-            self._net_iface = "wlp4s0"
+            self._net_iface = os.environ.get("GO2_WIFI_IFACE", "wlp4s0").strip() or "wlp4s0"
             self._cyclone_xml = INTEGRATION_DIR / "config" / "cyclonedds_wireless.xml"
 
     def _ros_clean_env(self) -> dict[str, str]:
@@ -1940,9 +1940,16 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--prompts-config", type=Path, default=REPO_ROOT / "vision" / "config" / "open_trash_prompts.yaml")
     ap.add_argument("--mission-yaml", type=Path, default=DEFAULT_MISSION_YAML)
     ap.add_argument("--map-yaml", type=Path, default=DEFAULT_MAP_YAML)
-    ap.add_argument("--go2-setup", type=Path, default=Path("/home/liuzeqi/EAI/go2/go2_ros2_nav/setup_go2_nav.sh"))
+    default_setup = Path(
+        os.environ.get("GO2_SETUP")
+        or os.environ.get("GO2_NAV_SETUP")
+        or str(Path.home() / "EAI" / "go2" / "go2_ros2_nav" / "setup_go2_nav.sh")
+    )
+    default_dev_ip = os.environ.get("GO2_DEV_IP", "192.168.123.111").strip() or "192.168.123.111"
+    default_yoloe_port = os.environ.get("GO2_YOLOE_PORT", "18875").strip() or "18875"
+    ap.add_argument("--go2-setup", type=Path, default=default_setup)
     ap.add_argument("--detector-state-file", type=Path, default=Path("/tmp/open_trash_front_state.json"))
-    ap.add_argument("--dev-yoloe-wrist-url", default="http://192.168.123.111:18875/infer_wrist")
+    ap.add_argument("--dev-yoloe-wrist-url", default=f"http://{default_dev_ip}:{default_yoloe_port}/infer_wrist")
     ap.add_argument("--run-dir", type=Path, default=None)
     ap.add_argument("--resume-from", type=Path, default=None, help="从已有 run_dir 断点续跑")
     ap.add_argument(

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=../scripts/load_local_env.sh
+source "$REPO_ROOT/scripts/load_local_env.sh"
+
 # ------------------------------ User settings ------------------------------
-GO2_SETUP="/home/liuzeqi/EAI/go2/go2_ros2_nav/setup_go2_nav.sh"
-FRONT_HOST="${GO2_RGBD_HOST:-192.168.123.117}"
-BOARD_HOST="${GO2_BOARD_HOST:-lzq@192.168.123.117}"
+GO2_SETUP="$GO2_SETUP"
+FRONT_HOST="$GO2_RGBD_HOST"
+BOARD_HOST="$GO2_BOARD_HOST"
 WRIST_MJPEG_URL="${GO2_WRIST_MJPEG_URL:-http://127.0.0.1:18866/stream.mjpg}"
 PIPER_MONITOR_URL="${GO2_PIPER_MONITOR_URL:-http://127.0.0.1:18868/api/state}"
 USE_WIRELESS_DDS=true
@@ -19,13 +24,12 @@ if [[ "$RL_MODE" == true ]]; then
   NET_IFACE="lo"
   ROS_DOMAIN="${GO2_RL_LOCAL_DOMAIN_ID:-10}"
 else
-  NET_IFACE="wlp4s0"
+  NET_IFACE="$GO2_WIFI_IFACE"
   ROS_DOMAIN="0"
 fi
 HTTP_PORT="8765"
 RELAY_PORT="5606"
 # ---------------------------------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="/tmp/go2_task_dashboard"
 mkdir -p "$STATE_DIR"
 action="--start"
