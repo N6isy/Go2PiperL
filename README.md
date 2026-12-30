@@ -94,3 +94,21 @@ source scripts/load_local_env.sh && source "$GO2_SETUP"
 PYTHONPATH="integration:manipulation/piper_l:.:${PYTHONPATH:-}" /usr/bin/python3 -m pytest \
   integration/tests/test_rl_gate1_bridge_and_localization.py -q
 ```
+
+## 开发与协作流程
+
+为保证 `main` 分支始终处于可安全上机运行的稳定状态，所有代码变更均通过 **分支 + Pull Request** 合入：
+
+1. **创建功能分支**（禁止直接向 `main` 推送）：
+   ```bash
+   git checkout main && git pull
+   git checkout -b feat/<功能简述>    # 或 fix/<问题简述>
+   ```
+2. **本地自检**：提交前按上方命令运行离线单元测试，并确认未修改受保护的 18 项标定哈希锁文件，也未提交 `.env.local`、个人路径硬编码、模型权重或运行日志。
+3. **推送分支并提交 PR**：
+   ```bash
+   git push -u origin feat/<功能简述>
+   ```
+   在 GitHub 创建指向 `main` 的 Pull Request，按模板填写改动说明、安全核查与验证状态。
+4. **自动检查与审批合并**：PR 会自动触发 GitHub Actions `offline-checks`（语法、18 项标定哈希锁与离线仿真回归）；CI 全绿并经仓库维护者 Review 批准后合入 `main`。
+5. **稳定版本快照**：每次完成重要真机全流程验收后，建议在 `main` 上打发布标签（例如 `git tag -a v1.0-real-ok -m "..." && git push origin --tags`）以便随时回退。
